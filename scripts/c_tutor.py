@@ -55,6 +55,29 @@ MODE_TOPICS = {
     "中登": ["数组", "字符串", "函数", "排序", "结构体"],
     "老登": ["排序", "递归", "二分", "贪心", "动态规划"],
 }
+MODE_INTRO = [
+    {
+        "name": "小登",
+        "for": "初学者",
+        "explain": "先问你学到哪，只用已学语法；每个新概念按六段式细讲",
+        "code": "关键行逐行注释",
+        "scope": "只练当前章节，不超纲",
+    },
+    {
+        "name": "中登",
+        "for": "常规进度",
+        "explain": "新概念讲定义、为什么、示例和常见错误",
+        "code": "逻辑行注释 ≥ 50%",
+        "scope": "可以跨章节综合",
+    },
+    {
+        "name": "老登",
+        "for": "进阶",
+        "explain": "默认基础已掌握，只讲关键点和取舍，给更简洁/更高效的写法",
+        "code": "关键处注释",
+        "scope": "适度扩展相关知识点",
+    },
+]
 MODE_RATING = {"小登": 900, "中登": 1300, "老登": 1900}
 MODE_ALGO = {"小登": "模拟", "中登": "排序", "老登": "递归"}
 FALLBACK_TOPICS = ["语言题", "模拟", "基础"]
@@ -1217,6 +1240,11 @@ def cmd_fetch(args, data_dir):
 
 
 def cmd_practice(args, data_dir):
+    if not args.mode:
+        raise TutorError(
+            "还没有选择模式。请先介绍小登/中登/老登的区别并让用户选择，"
+            "再用 --mode 小登|中登|老登 组卷（可先运行 modes 查看介绍）。"
+        )
     progress = None
     if args.progress:
         progress = expand_progress([x.strip() for x in args.progress.split(",") if x.strip()])
@@ -1493,6 +1521,14 @@ def cmd_summary(args, data_dir):
     return 0
 
 
+def cmd_modes(args, data_dir):
+    print("先选个模式，区别主要在讲解深度、代码注释和知识范围：\n")
+    for i, item in enumerate(MODE_INTRO, 1):
+        print(f"{i}. **{item['name']}（{item['for']}）**：{item['explain']}；代码{item['code']}；{item['scope']}。")
+    print("\n你选哪个？之后随时可以换。")
+    return 0
+
+
 def cmd_state(args, data_dir):
     session = load_session(data_dir)
     print("当前会话：")
@@ -1598,7 +1634,7 @@ def build_parser():
     p.set_defaults(func=cmd_fetch)
 
     p = sub.add_parser("practice", help="生成一套练习")
-    p.add_argument("--mode", default="中登", choices=list(MODE_TOPICS))
+    p.add_argument("--mode", default=None, choices=list(MODE_TOPICS), help="必填：先介绍模式并让用户选择")
     p.add_argument("--topic", default=None)
     p.add_argument("--count", type=int, default=6)
     p.add_argument("--chapter", default=None, help="按章节组卷，如：第10章 / ch10 / 数组和指针")
@@ -1634,6 +1670,9 @@ def build_parser():
     p.add_argument("--set", required=True)
     p.add_argument("--format", choices=["md", "docx"], default="md")
     p.set_defaults(func=cmd_summary)
+
+    p = sub.add_parser("modes", help="介绍三种讲题模式并请用户选择")
+    p.set_defaults(func=cmd_modes)
 
     p = sub.add_parser("glossary", help="查术语解释（名称/函数/算法）")
     p.add_argument("term", nargs="?", default=None)

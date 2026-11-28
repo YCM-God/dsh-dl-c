@@ -48,11 +48,14 @@ python <skill目录>/scripts/c_tutor.py selftest --online
 # 搜题
 python <skill目录>/scripts/c_tutor.py search 数组 --limit 10
 
+# 开始前先介绍模式并让用户选（--mode 必填）
+python <skill目录>/scripts/c_tutor.py modes
+
 # 按章节组卷（保证覆盖该章全部基本语法）
 python <skill目录>/scripts/c_tutor.py practice --chapter 第10章 --mode 中登
 
 # 从难到易排列
-python <skill目录>/scripts/c_tutor.py practice --chapter 第10章 --order hard
+python <skill目录>/scripts/c_tutor.py practice --chapter 第10章 --mode 中登 --order hard
 
 # 按进度组 6 题（5 基础 + 1 算法，避免超纲）
 python <skill目录>/scripts/c_tutor.py practice --mode 小登 --progress 变量,分支,循环,数组
@@ -74,6 +77,7 @@ python <skill目录>/scripts/c_tutor.py summary --set 20260101-120000 --format d
 | 参数 | 说明 |
 |---|---|
 | `--data-dir` | 数据目录，默认 `./.c-tutor` |
+| `--mode 小登\|中登\|老登` | **必填**。先介绍模式差异并让用户选择，再组卷 |
 | `--source auto\|nowcoder\|local` | 题目来源，默认 auto（先牛客，失败回退本地） |
 | `--chapter` | 按章节组卷，如 `第10章`、`ch10`、`数组和指针` |
 | `--order easy\|hard` | 题目顺序，默认 easy（由易到难） |
@@ -81,6 +85,16 @@ python <skill目录>/scripts/c_tutor.py summary --set 20260101-120000 --format d
 | `--topic` | 不指定章节时的练习重点，如 `数组`、`字符串` |
 | `--json` | 输出 JSON，便于程序读取 |
 | `--refresh` | 跳过缓存重新抓取 |
+
+## 模式选择
+
+开始任何 C 学习任务前，先介绍三个模式并让用户选；**不要默认、不要先解题再补问**。`practice` 的 `--mode` 是必填参数，没选模式无法组卷。
+
+| 模式 | 适合 | 讲解深度 | 代码要求 | 知识范围 |
+|---|---|---|---|---|
+| 小登 | 初学者 | 六段式全讲 | 关键行逐行注释 | 只用已学语法、当前章节 |
+| 中登 | 常规进度 | 定义、为什么、示例、常见错误 | 逻辑行注释 ≥ 50% | 可跨章节综合 |
+| 老登 | 进阶 | 关键点、取舍、边界 | 关键处注释 | 可扩展相关知识点 |
 
 ## 章节组卷与语法覆盖
 

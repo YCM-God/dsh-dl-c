@@ -84,6 +84,7 @@ RESULT_LABELS = {
     "skip": "跳过",
     "note": "记录",
 }
+CN_NUM = ["一", "二", "三", "四", "五", "六", "七", "八"]
 
 VOID_TAGS = {
     "br", "hr", "img", "input", "meta", "link", "area", "base",
@@ -118,6 +119,58 @@ def load_local_bank():
         raise TutorError(f"本地题库不存在：{path}")
     with open(path, encoding="utf-8") as f:
         return json.load(f)
+
+
+def chapters_path():
+    return os.path.join(repo_root(), "data", "chapters.json")
+
+
+def load_chapters():
+    path = chapters_path()
+    if not os.path.exists(path):
+        raise TutorError(f"章节数据不存在：{path}")
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def glossary_path():
+    return os.path.join(repo_root(), "data", "glossary.json")
+
+
+def load_glossary():
+    path = glossary_path()
+    if not os.path.exists(path):
+        raise TutorError(f"术语表不存在：{path}")
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def resolve_chapter(query):
+    """支持「第10章」「ch10」「数组和指针」等写法。"""
+    if not query:
+        raise TutorError("请提供章节，例如 --chapter 第10章。")
+    chapters = load_chapters()["chapters"]
+    q = query.strip().lower()
+    for ch in chapters:
+        if q == ch["id"].lower() or q in ch["title"].lower() or q == ch["title"].lower():
+            return ch
+    m = re.search(r"(\d+)", q)
+    if m:
+        cid = "ch%02d" % int(m.group(1))
+        for ch in chapters:
+            if ch["id"] == cid:
+                return ch
+    titles = "、".join(ch["title"] for ch in chapters)
+    raise TutorError(f"找不到章节「{query}」。可选：{titles}")
+
+
+def find_glossary_terms(term):
+    terms = load_glossary()["terms"]
+    q = term.strip().lower()
+    exact = [t for t in terms if q == t["term"].lower() or q in [a.lower() for a in t.get("aliases", [])]]
+    if exact:
+        return exact
+    return [t for t in terms if q in t["term"].lower()]
 
 
 def prepare_data_dir(path):
@@ -474,13 +527,15 @@ def fetch_problem(pid, data_dir, refresh=False):
     return problem
 
 
-def search_nowcoder(keyword, data_dir, max_rating=None, limit=20, refresh=False):
+def search_nowcoder(keyword, data_dir, max_rating=None, limit=20, refresh=False, min_rating=None):
     query = urllib.parse.quote(keyword)
     url = f"{BASE}/acm/problem/list?keyword={query}"
     html = http_get(url, data_dir, kind="lists", ttl=6 * 3600, refresh=refresh)
     rows = parse_list_html(html)
     if max_rating is not None:
         rows = [r for r in rows if r["rating"] is None or r["rating"] <= max_rating]
+    if min_rating is not None:
+        rows = [r for r in rows if r["rating"] is not None and r["rating"] >= min_rating]
     rows.sort(key=lambda r: (r["rating"] is None, r["rating"] or 0))
     return rows[:limit]
 
@@ -528,11 +583,11 @@ def is_bad_problem(problem):
     return False
 
 
-def pick_problem(topic, cap, exclude, data_dir, refresh=False, source="auto", prefer_tags=None):
+def pick_problem(topic, cap, exclude, data_dir, refresh=False, source="auto", prefer_tags=None, min_rating=None):
     """按主题挑一道有样例的牛客题；失败返回 None。"""
     tried = 0
     try:
-        rows = search_nowcoder(topic, data_dir, max_rating=cap, limit=30, refresh=refresh)
+        rows = search_nowcoder(topic, data_dir, max_rating=cap, limit=30, refresh=refresh, min_rating=min_rating)
     except TutorError as exc:
         if source == "nowcoder":
             raise
@@ -611,7 +666,195 @@ def pick_local(topic, cap, exclude, bank, progress=None):
 # 练习生成
 # ---------------------------------------------------------------------------
 
-def make_set(mode, topic, count, data_dir, refresh=False, source="auto", progress=None):
+def _local_copy(problem):
+    item = dict(problem)
+    item["source"] = "local"
+    item["url"] = f"local://{problem['id']}"
+    item["topics"] = item.get("topics") or list(item.get("syntax", []))[:3]
+    return item
+
+
+def greedy_cover(candidates, syntax):
+    """贪心选最少题目覆盖全部语法点；返回 (题目, 未覆盖语法)。"""
+    uncovered = set(syntax)
+    chosen = []
+    chosen_ids = set()
+    while uncovered:
+        best, best_cover = None, set()
+        for problem in candidates:
+            if problem["id"] in chosen_ids:
+                continue
+            cover = set(problem.get("syntax", [])) & uncovered
+            if len(cover) > len(best_cover):
+                best, best_cover = problem, cover
+            elif len(cover) == len(best_cover) and cover and best is not None:
+                if problem["difficulty"] < best["difficulty"]:
+                    best, best_cover = problem, cover
+        if best is None or not best_cover:
+            break
+        chosen.append(best)
+        chosen_ids.add(best["id"])
+        uncovered -= best_cover
+    return chosen, uncovered
+
+
+def build_chapter_problems(ch, mode, count, data_dir, refresh, source, order):
+    chapters = load_chapters()["chapters"]
+    chapter_index = {c["id"]: i for i, c in enumerate(chapters)}
+    chapter_pos = chapter_index[ch["id"]]
+    bank = load_local_bank()
+    candidates = [
+        p for p in bank["problems"]
+        if ch["id"] in p.get("chapters", [p.get("chapter")])
+    ]
+    if not candidates:
+        raise TutorError(f"{ch['title']} 还没有本地题目，请换一章或用 --topic 组卷。")
+
+    chosen, uncovered = greedy_cover(candidates, ch["syntax"])
+    basics = []
+    used = set()
+    for p in chosen:
+        item = _local_copy(p)
+        item["role"] = "基础"
+        basics.append(item)
+        used.add(p["id"])
+
+    target = max(5, count - 1, len(basics))
+    primary = [p for p in candidates if p.get("chapter") == ch["id"]]
+
+    # 只有明显比基础题更难的本章题，才算挑战题。
+    max_basic = max((p["difficulty"] for p in basics), default=0)
+    challenge = None
+    remaining = sorted([p for p in primary if p["id"] not in used], key=lambda p: p["difficulty"], reverse=True)
+    if remaining:
+        candidate = _local_copy(remaining[0])
+        if candidate["difficulty"] >= max_basic or candidate.get("level") == "算法":
+            candidate["role"] = "挑战"
+            challenge = candidate
+        else:
+            candidate["role"] = "基础" if candidate.get("level") == "基础" else "综合"
+            basics.append(candidate)
+        used.add(candidate["id"])
+    elif source != "local":
+        keyword = (ch.get("keywords") or [ch["title"]])[0]
+        try:
+            challenge = pick_problem(
+                keyword, 1900, set(), data_dir, refresh, source,
+                min_rating=max_basic or 1,
+            )
+            if challenge and challenge.get("difficulty", 0) >= max_basic:
+                challenge["role"] = "挑战"
+            else:
+                challenge = None
+        except TutorError:
+            challenge = None
+
+    same_chapter = sorted(
+        [p for p in primary if p["id"] not in used],
+        key=lambda p: p["difficulty"],
+    )
+    for p in same_chapter:
+        if len(basics) >= target:
+            break
+        item = _local_copy(p)
+        item["role"] = "基础" if p.get("level") == "基础" else "综合"
+        basics.append(item)
+        used.add(p["id"])
+
+    if len(basics) < target:
+        prev_start = max(0, chapter_pos - 2)
+        prev_end = chapter_pos - 1
+        earlier = [
+            p for p in bank["problems"]
+            if p["id"] not in used
+            and prev_start <= chapter_index.get(p.get("chapter"), 99) <= prev_end
+        ]
+        earlier.sort(key=lambda p: p["difficulty"])
+        for p in earlier:
+            if len(basics) >= target:
+                break
+            item = _local_copy(p)
+            item["role"] = "复习"
+            basics.append(item)
+            used.add(p["id"])
+
+    if challenge:
+        basics.append(challenge)
+
+    challenge_id = challenge["id"] if challenge else None
+    if order == "hard":
+        basics.sort(key=lambda p: (p["id"] != challenge_id, -p["difficulty"]))
+    else:
+        basics.sort(key=lambda p: (p["id"] == challenge_id, p["difficulty"]))
+
+    coverage = {}
+    for p in basics:
+        for syn in p.get("syntax", []):
+            if syn in ch["syntax"] and syn not in coverage:
+                coverage[syn] = p["id"]
+    missing = [s for s in ch["syntax"] if s not in coverage]
+    return basics, coverage, missing
+
+
+def finalize_set(mode, topic, problems, notes, data_dir, extra=None):
+    if not problems:
+        raise TutorError("没有组出任何题目。请检查网络，或使用 --source local。")
+    set_id = stamp()
+    run_dir = os.path.join(data_dir, "runs", set_id)
+    os.makedirs(run_dir, exist_ok=True)
+    for idx, p in enumerate(problems, 1):
+        p["index"] = idx
+        p["answer_path"] = os.path.join(run_dir, f"{idx:02d}-{p['id']}.c")
+        p["attempts"] = []
+        p["last_result"] = None
+        p["note"] = ""
+
+    set_obj = {
+        "id": set_id,
+        "mode": mode,
+        "topic": topic,
+        "created_at": now(),
+        "problems": problems,
+        "attempts": [],
+        "notes": notes,
+    }
+    if extra:
+        set_obj.update(extra)
+    with open(os.path.join(data_dir, "runs", set_id + ".json"), "w", encoding="utf-8") as f:
+        json.dump(set_obj, f, ensure_ascii=False, indent=2)
+
+    session = load_session(data_dir)
+    session["mode"] = mode
+    session["sets"].append(set_id)
+    for p in problems:
+        if p["id"] not in session["used"]:
+            session["used"].append(p["id"])
+    save_session(data_dir, session)
+    return set_obj
+
+
+def make_chapter_set(mode, chapter_query, count, data_dir, refresh, source, order):
+    ch = resolve_chapter(chapter_query)
+    problems, coverage, missing = build_chapter_problems(
+        ch, mode, count, data_dir, refresh, source, order
+    )
+    notes = [f"按《{ch['title']}》组卷，语法覆盖见下。"]
+    if missing:
+        notes.append("以下语法点本地题库没有覆盖到，需要现场补一道：" + "、".join(missing))
+    if not any(p.get("role") in ("算法", "挑战") for p in problems):
+        notes.append("本章没有额外的挑战题；需要时加 --source auto 从牛客补一道。")
+    if len(problems) < 6:
+        notes.append(f"本次共 {len(problems)} 道（含复习题），没有硬凑到 6 道。")
+    return finalize_set(
+        mode, None, problems, notes, data_dir,
+        extra={"chapter": ch, "coverage": coverage, "missing": missing},
+    )
+
+
+def make_set(mode, topic, count, data_dir, refresh=False, source="auto", progress=None,
+             chapter=None, order="easy"):
+    if chapter:
+        return make_chapter_set(mode, chapter, count, data_dir, refresh, source, order)
     mode = mode or "中登"
     if mode not in MODE_TOPICS:
         raise TutorError(f"未知模式：{mode}（可选：小登 / 中登 / 老登）")
@@ -678,39 +921,7 @@ def make_set(mode, topic, count, data_dir, refresh=False, source="auto", progres
         else:
             notes.append("没有找到合适的算法题，已跳过。")
 
-    if not problems:
-        raise TutorError("没有组出任何题目。请检查网络，或使用 --source local。")
-
-    set_id = stamp()
-    run_dir = os.path.join(data_dir, "runs", set_id)
-    os.makedirs(run_dir, exist_ok=True)
-    for idx, p in enumerate(problems, 1):
-        p["index"] = idx
-        p["answer_path"] = os.path.join(run_dir, f"{idx:02d}-{p['id']}.c")
-        p["attempts"] = []
-        p["last_result"] = None
-        p["note"] = ""
-
-    set_obj = {
-        "id": set_id,
-        "mode": mode,
-        "topic": topic,
-        "created_at": now(),
-        "problems": problems,
-        "attempts": [],
-        "notes": notes,
-    }
-    with open(os.path.join(data_dir, "runs", set_id + ".json"), "w", encoding="utf-8") as f:
-        json.dump(set_obj, f, ensure_ascii=False, indent=2)
-
-    session = load_session(data_dir)
-    session["mode"] = mode
-    session["sets"].append(set_id)
-    for p in problems:
-        if p["id"] not in session["used"]:
-            session["used"].append(p["id"])
-    save_session(data_dir, session)
-    return set_obj
+    return finalize_set(mode, topic, problems, notes, data_dir)
 
 
 def load_set(set_id, data_dir):
@@ -903,8 +1114,11 @@ def print_problem(problem, show_answer=True):
     print(f"### {problem['title']}")
     diff = problem.get("difficulty")
     label = difficulty_label(diff) if isinstance(diff, int) else diff
-    print(f"- 题号：{problem['id']}   来源：{problem.get('source', '')}   难度：{label}")
+    role = f"   类型：{problem['role']}" if problem.get("role") else ""
+    print(f"- 题号：{problem['id']}   来源：{problem.get('source', '')}   难度：{label}{role}")
     print(f"- 链接：{problem.get('url', '')}")
+    if problem.get("syntax"):
+        print(f"- 语法点：{'、'.join(problem['syntax'])}")
     if problem.get("statement"):
         print("\n**题目**\n")
         print(problem["statement"])
@@ -1009,12 +1223,23 @@ def cmd_practice(args, data_dir):
     set_obj = make_set(
         args.mode, args.topic, args.count, data_dir,
         refresh=args.refresh, source=args.source, progress=progress,
+        chapter=args.chapter, order=args.order,
     )
     if args.json:
         print(json.dumps(set_obj, ensure_ascii=False, indent=2))
         return 0
 
-    print(f"练习已生成：{set_obj['id']}（模式：{set_obj['mode']}，共 {len(set_obj['problems'])} 题）\n")
+    chapter = set_obj.get("chapter")
+    intro = f"练习已生成：{set_obj['id']}（模式：{set_obj['mode']}，共 {len(set_obj['problems'])} 题"
+    intro += f"，章节：{chapter['title']}）" if chapter else "）"
+    print(intro + "\n")
+    if chapter and set_obj.get("coverage"):
+        print("语法覆盖：")
+        for syn in chapter["syntax"]:
+            pid = set_obj["coverage"].get(syn)
+            status = pid if pid else "未覆盖（需要现场补题）"
+            print(f"- {syn} → {status}")
+        print()
     print("=" * 60)
     for p in set_obj["problems"]:
         print_problem(p)
@@ -1097,6 +1322,41 @@ def cmd_record(args, data_dir):
     return 0
 
 
+def cmd_glossary(args, data_dir):
+    terms = load_glossary()["terms"]
+    if args.list:
+        for t in terms:
+            print(f"{t['term']:<12} {t.get('chapter', ''):<6} {t['definition']}")
+        return 0
+    if not args.term:
+        raise TutorError("glossary 需要术语，或加 --list 查看全部。")
+    matches = find_glossary_terms(args.term)
+    if not matches:
+        raise TutorError(
+            f"术语表里没有「{args.term}」。请按 SKILL.md 的六段式现场解释："
+            "定义、为什么、语法、示例、常见错误、与已学知识的关系。"
+        )
+    if args.json:
+        data = matches[0] if len(matches) == 1 else matches
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        return 0
+    for t in matches:
+        print(f"## {t['term']}")
+        if t.get("aliases"):
+            print("- 别名：" + "、".join(t["aliases"]))
+        print(f"- 章节：{t.get('chapter', '')}")
+        print(f"- 定义：{t['definition']}")
+        print(f"- 为什么需要：{t['why']}")
+        print(f"- 语法：{t['syntax']}")
+        print(f"- 示例：\n```c\n{t['example']}\n```")
+        if t.get("pitfalls"):
+            print("- 常见错误：" + "；".join(t["pitfalls"]))
+        if t.get("related"):
+            print("- 关联：" + "、".join(t["related"]))
+        print()
+    return 0
+
+
 def build_summary(set_obj):
     problems = set_obj["problems"]
     attempts = set_obj.get("attempts", [])
@@ -1112,6 +1372,10 @@ def build_summary(set_obj):
         f"- 模式：{set_obj['mode']}",
         f"- 题量：{len(problems)} 题",
         f"- 提交次数：{len(attempts)}",
+    ]
+    if set_obj.get("chapter"):
+        lines.append(f"- 章节：{set_obj['chapter']['title']}")
+    lines += [
         "",
         "## 二、题目明细",
         "",
@@ -1124,7 +1388,18 @@ def build_summary(set_obj):
         topics = "、".join(p.get("topics", [])[:4]) or "-"
         lines.append(f"| {p['index']} | {p['title']} | {topics} | {result} |")
 
-    lines += ["", "## 三、错误与薄弱点", ""]
+    section = 2
+    if set_obj.get("chapter"):
+        chapter = set_obj["chapter"]
+        coverage = set_obj.get("coverage", {})
+        lines += ["", f"## {CN_NUM[section]}、语法覆盖", "", "| 语法点 | 题目 | 状态 |", "|---|---|---|"]
+        for syn in chapter["syntax"]:
+            pid = coverage.get(syn)
+            lines.append(f"| {syn} | {pid or '-'} | {'已覆盖' if pid else '缺题'} |")
+        section += 1
+
+    lines += ["", f"## {CN_NUM[section]}、错误与薄弱点", ""]
+    section += 1
     failure_lines = []
     for p in problems:
         entry = last.get(p["id"])
@@ -1141,7 +1416,8 @@ def build_summary(set_obj):
         if entry.get("note"):
             failure_lines.append(f"- **{p['title']}** 备注：{entry['note'][:300]}")
     lines += failure_lines or ["- 暂时没有记录到错误。"]
-    lines += ["", "## 四、知识点清单", ""]
+    lines += ["", f"## {CN_NUM[section]}、知识点清单", ""]
+    section += 1
     topics = []
     for p in problems:
         for t in p.get("topics", []):
@@ -1151,7 +1427,7 @@ def build_summary(set_obj):
 
     lines += [
         "",
-        "## 五、下一步建议",
+        f"## {CN_NUM[section]}、下一步建议",
         "",
         "- 把本表中「失败 / 未提交」的题重做一遍，先自己写，再看解析。",
         "- 针对上述薄弱点，各找 1–2 道同类型题练手。",
@@ -1254,6 +1530,20 @@ def cmd_selftest(args, data_dir):
         ok = False
 
     try:
+        chapters = load_chapters()["chapters"]
+        print(f"[OK] 章节数据：{len(chapters)} 章")
+    except TutorError as exc:
+        print(f"[FAIL] {exc}")
+        ok = False
+
+    try:
+        terms = load_glossary()["terms"]
+        print(f"[OK] 术语表：{len(terms)} 条")
+    except TutorError as exc:
+        print(f"[FAIL] {exc}")
+        ok = False
+
+    try:
         with tempfile.TemporaryDirectory() as tmp:
             src = os.path.join(tmp, "hello.c")
             with open(src, "w", encoding="utf-8") as f:
@@ -1311,6 +1601,8 @@ def build_parser():
     p.add_argument("--mode", default="中登", choices=list(MODE_TOPICS))
     p.add_argument("--topic", default=None)
     p.add_argument("--count", type=int, default=6)
+    p.add_argument("--chapter", default=None, help="按章节组卷，如：第10章 / ch10 / 数组和指针")
+    p.add_argument("--order", choices=["easy", "hard"], default="easy", help="easy=由易到难（默认），hard=由难到易")
     p.add_argument("--progress", default=None, help="已学知识点，逗号分隔，如：变量,分支,循环,数组")
     p.add_argument("--source", choices=["auto", "nowcoder", "local"], default="auto")
     p.add_argument("--refresh", action="store_true")
@@ -1342,6 +1634,12 @@ def build_parser():
     p.add_argument("--set", required=True)
     p.add_argument("--format", choices=["md", "docx"], default="md")
     p.set_defaults(func=cmd_summary)
+
+    p = sub.add_parser("glossary", help="查术语解释（名称/函数/算法）")
+    p.add_argument("term", nargs="?", default=None)
+    p.add_argument("--list", action="store_true")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_glossary)
 
     p = sub.add_parser("state", help="查看会话状态")
     p.set_defaults(func=cmd_state)

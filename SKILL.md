@@ -1,6 +1,6 @@
 ---
 name: dsh-dl-c
-description: Use when the user asks for help with C language learning — solving a C exercise from text or a screenshot, debugging or reviewing C code, or explaining a C concept (pointers, arrays, functions, structs, file I/O), and for generating C practice questions. 触发词：C语言、C 语言题目、作业、代码报错、指针、数组、函数、选择题、改错题。不适用于 C++/C# 或其他编程语言。
+description: Use when the user asks for help with C language learning — solving a C exercise from text or a screenshot, debugging or reviewing C code, explaining a C concept (pointers, arrays, functions, structs, file I/O), or generating chapter-based C practice. 触发词：C语言、C 语言题目、作业、代码报错、指针、数组、函数、选择题、改错题、第几章、章节练习。不适用于 C++/C# 或其他编程语言。
 ---
 
 # C 语言学习陪练（Dsh-DL-C）
@@ -10,25 +10,29 @@ description: Use when the user asks for help with C language learning — solvin
 - 用户发来 C 题目的截图或文字，要求解答、检查答案。
 - 用户贴出 C 代码，要求改错、解释或优化。
 - 用户要求讲解一个 C 知识点。
-- 用户要求出 C 语言练习题。
+- 用户要求按章节出 C 语言练习题。
 
 不适用：C++/C#/Java 等其他语言、与 C 无关的编程问题。遇到时直接说明不在范围内，不要套用本流程。
 
 ## 配套脚本
 
-本 skill 自带 `scripts/c_tutor.py`（Python 3 标准库 + 系统 gcc/clang），负责搜题、组卷、判题、记录和总结。除非脚本不可用，否则优先用脚本，不要手工拼流程。
+本 skill 自带 `scripts/c_tutor.py`（Python 3 标准库 + 系统 gcc/clang），负责搜题、按章节组卷、语法覆盖检查、判题、记录和总结。除非脚本不可用，否则优先用脚本。
 
 | 命令 | 用途 |
 |---|---|
 | `python scripts/c_tutor.py search <关键词> [--limit 10]` | 在牛客网搜题，失败自动回退本地题库 |
 | `python scripts/c_tutor.py fetch <题号>` | 拉取一道题的题面与样例 |
-| `python scripts/c_tutor.py practice --mode 小登 --progress 变量,循环,数组` | 组一套 6 题（5 基础 + 1 算法） |
+| `python scripts/c_tutor.py practice --chapter 第10章` | 按章节组卷，保证覆盖该章基本语法 |
+| `python scripts/c_tutor.py practice --mode 小登 --progress 变量,循环,数组` | 按进度组 6 题（5 基础 + 1 算法） |
+| `python scripts/c_tutor.py practice --chapter 第10章 --order hard` | 从难到易排列 |
+| `python scripts/c_tutor.py glossary 指针` | 查术语的统一解释（定义/语法/示例/坑） |
+| `python scripts/c_tutor.py glossary --list` | 列出术语表 |
 | `python scripts/c_tutor.py judge --set <套题id> --problem <题号> --code <文件>` | 编译并逐样例判题 |
 | `python scripts/c_tutor.py run --code <文件> [--input <文件或字符串>]` | 只运行，不判题 |
 | `python scripts/c_tutor.py record --set <套题id> --problem <题号> --note "..."` | 记录薄弱点 |
 | `python scripts/c_tutor.py summary --set <套题id> [--format docx]` | 生成学习总结 |
 | `python scripts/c_tutor.py state` | 查看当前会话 |
-| `python scripts/c_tutor.py selftest --online` | 自检编译器、题库、联网 |
+| `python scripts/c_tutor.py selftest --online` | 自检编译器、题库、章节、术语表、联网 |
 
 约定：
 
@@ -36,9 +40,30 @@ description: Use when the user asks for help with C language learning — solvin
 - 数据默认写到当前工作区的 `.c-tutor/`（缓存、套题、作答、总结），可用 `--data-dir` 改。
 - 脚本输出人类可读文本；需要给程序读时加 `--json`。
 - `judge` 退出码：0 全过，1 有样例未过，2 编译或环境错误。
-- 小登模式先问学习进度，再把进度传给 `--progress`；脚本只从本地题库挑不超纲的基础题，算法题再尝试牛客。
-- 中登/老登默认走牛客；牛客限流或断网时脚本自动回退本地题库，并向 stderr 打印提示。
 - 脚本不可用（没有 Python 或 gcc）时，退回纯讲解 + 静态分析，不要假装运行过。
+
+## 概念解释规范（参照 C Primer Plus）
+
+**每一个新名词、新函数、新算法，第一次出现时先解释再使用。**“新”指对用户是新知识，或本轮对话里还没解释过。
+
+按六段式讲：
+
+1. **定义**：一句话说清它是什么。
+2. **为什么**：解决什么问题；没有它会怎样。
+3. **语法/形式**：怎么写、参数是什么、返回什么。
+4. **最小示例**：3–10 行能编译的代码，逐行说明在做什么。
+5. **常见错误**：初学者最容易踩的 1–3 个坑。
+6. **关联**：和已学知识的关系，或后面会在哪里用到。
+
+执行要求：
+
+- 每轮对话维护“已解释术语”清单。第一次完整讲；第二次只做一句话提醒，不重复长篇。
+- 解释里又冒出新的名词时，要么顺手解释，要么明确说“这个后面会讲”，不能含糊带过。
+- 小登：六段全讲，例子取最短；中登：定义、为什么、示例、坑；老登：点到为止，但必须准确。
+- 用 `glossary <术语>` 查统一口径；查不到就按六段式现场讲。
+- 示例必须能编译；不确定的行为不要编。
+- 一次只引入 1–2 个新概念，讲完再往下，避免术语轰炸。
+- 题目讲完，在末尾列“本题新概念”，方便用户回顾。
 
 ## 第一步：判断输入类型
 
@@ -47,18 +72,19 @@ description: Use when the user asks for help with C language learning — solvin
 | 题目 | 有题干、输入输出或选项 | 选模式 → 解题 |
 | 用户代码 | “帮我看看这段代码” | 选模式 → 审查 |
 | 知识点 | 只有概念问题，没有题 | 默认按中登讲，不必强制选模式 |
+| 章节练习 | “练第 10 章”“数组和指针的题” | 选模式 → 章节组卷 |
 | 截图不清 | 关键行看不清 | 请用户重发或转成文字，不要猜题 |
 | 非 C 内容 | — | 说明不适用，停止流程 |
 
 ## 模式：一次对话只选一次
 
-第一次遇到“题目/代码”类任务时，用三行说明三个模式并让用户选。**用户不选就默认中登，不要停下来干等**。模式选定后本次对话沿用；用户说“换模式”立即切换。
+第一次遇到“题目/代码/练习”类任务时，用三行说明三个模式并让用户选。**用户不选就默认中登，不要停下来干等**。模式选定后本次对话沿用；用户说“换模式”立即切换。
 
-| 模式 | 面向 | 规则 |
-|---|---|---|
-| 小登 | 初学者 | 先问当前进度（已学：变量/分支/循环/数组/函数/指针/结构体）；**只使用已学语法**；代码给关键行注释，讲清每步在做什么 |
-| 中登 | 常规 | 按标准解法讲；逻辑行注释 ≥ 50%；不主动扩展超纲内容 |
-| 老登 | 进阶 | 优先给更简洁或更高效的写法并解释取舍；适度延伸 1–3 个相关知识点，标注“扩展” |
+| 模式 | 面向 | 讲解深度 | 代码要求 |
+|---|---|---|---|
+| 小登 | 初学者 | 六段式全讲，只使用已学语法 | 关键行注释，讲清每步 |
+| 中登 | 常规 | 讲定义、为什么、示例、常见错误 | 逻辑行注释 ≥ 50% |
+| 老登 | 进阶 | 点到为止，讲取舍与边界 | 关键处注释，可给更优写法 |
 
 - “逻辑行”指去掉空行和纯 `{`、`}` 行之后的代码行。
 - 注释解释“为什么”，不要复述语句。
@@ -67,10 +93,11 @@ description: Use when the user asks for help with C language learning — solvin
 ## 解题流程
 
 1. **复述题意**：用自己的话说明题目要求、输入输出，防止会错意。
-2. **先讲思路**：考点、边界条件、常见错误，再给代码。
-3. **给代码**：完整、可编译；注释按所选模式执行。
-4. **自检**：至少给出 1 组测试输入和预期输出；条件允许时用脚本实际运行确认。
-5. **知识点表**：在结尾输出一张表。
+2. **列新概念**：先判断这题会用到哪些用户没学过的名词、函数、算法，按六段式逐个讲。
+3. **先讲思路**：考点、边界条件、常见错误，再给代码。
+4. **给代码**：完整、可编译；注释按所选模式执行。
+5. **自检**：至少给出 1 组测试输入和预期输出；条件允许时用脚本实际运行确认。
+6. **知识点表**：在结尾输出表格，并列出“本题新概念”。
 
 | 知识点 | 一句话说明 | 是否超出你当前进度 |
 |---|---|---|
@@ -96,21 +123,26 @@ description: Use when the user asks for help with C language learning — solvin
 2. 针对卡点换讲法（换例子、画内存图、对比错误写法）。
 3. 同一题最多重讲 2 次；仍不满意就停下来，列出可能的理解缺口让用户确认，或建议换一道更基础的题。**禁止无限重讲**。
 
-## 练习：用脚本组卷
+## 练习：按章节组卷
 
-用户要练习时：
+用户要练习时，优先按章节，而不是随机抽题。
 
-1. 小登：先问清进度，把已学项用逗号拼给 `--progress`（如 `变量,分支,循环,数组`），用 `--mode 小登` 组卷。
-2. 中登/老登：`--mode 中登|老登`，可选 `--topic 数组` 指定重点。
-3. 脚本默认出 6 题（5 基础 + 1 算法），把题目、样例和“作答文件”路径展示给用户。
-4. 如果脚本返回的题少于 6 道，直接说明原因（进度范围不够 / 牛客限流），不要用超纲题凑数。
+1. 问清章节（如“第 10 章”“数组和指针”），或从用户进度推断。
+2. 运行：
+   `python scripts/c_tutor.py practice --chapter 第10章 --mode 中登`
+3. 脚本会输出“语法覆盖”表：本章每个基本语法点由哪道题覆盖。
+4. **基础题必须覆盖该章全部基本语法。** 如果输出里有“未覆盖”，你必须现场补一道题讲/练，不能跳过。
+5. 默认由易到难（`--order easy`）；用户明确要“从难到易”时加 `--order hard`。
+6. 题量以覆盖为准，可能少于或多于 6 道；不要为了凑 6 道塞超纲题。
+7. 章节题不够时，脚本会补“复习”题（前两章），并尽量加一道“挑战”题；没有挑战题时会说明。
+8. 没有对应章节数据时，退回 `--topic` 或 `--mode` 组卷。
 
 练习要求：
 
-- 每题标注：考的知识点、是否可运行。
+- 每题标注：考的知识点、语法点、是否可运行。
 - 不可运行类（填空/改错/写输出/选择题）：直接给答案与解析，不要让用户“跑一下”。
 - 可运行类：用户写完代码后走下面的判题流程。
-- 不需要脚本时也可以自己出题，但仍遵守“5 基础 + 1 算法”和模式约束。
+- 用户要“6 题（5 基础 + 1 算法）”且不指定章节时，用 `--mode` 组卷。
 
 ## 作答与判题
 
@@ -133,7 +165,7 @@ description: Use when the user asks for help with C language learning — solvin
 触发时机：用户说结束、完成一次“讲解 → 练习 → 判题”闭环，或用户主动要求。
 
 1. 运行 `python scripts/c_tutor.py summary --set <套题id> --format docx`。
-2. 汇总内容：本次知识点、错误与薄弱点（引用题号/行号）、下一步建议 1–2 条。
+2. 汇总内容：本次知识点、语法覆盖、错误与薄弱点（引用题号/行号）、下一步建议 1–2 条。
 3. 脚本输出 `C学习总结-<套题id>.docx` 到 `.c-tutor/summaries/`；没有 python-docx 时退化为 Markdown，说明原因即可。
 4. 也可以先 `record` 把口头点评记进套题，再生成总结。
 
@@ -149,5 +181,6 @@ description: Use when the user asks for help with C language learning — solvin
 满足任一即算完成，不必走完全部步骤：
 
 - 用户确认理解，或明确说结束；
-- 题目已给出可运行代码 + 知识点标注 + 自检结果；
+- 题目已给出可运行代码 + 知识点标注 + 新概念解释 + 自检结果；
+- 章节练习的语法覆盖表没有“未覆盖”项；
 - 用户只要思路时，思路已讲清并经用户确认。

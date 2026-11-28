@@ -1,0 +1,118 @@
+{
+  "version": 1,
+  "source": "参考《C Primer Plus（第 6 版）》的章节顺序与知识点组织",
+  "chapters": [
+    {
+      "id": "ch02",
+      "title": "第2章 C语言概述",
+      "summary": "程序的基本结构、main 函数、printf 输出与 #include。",
+      "keywords": ["入门", "输出"],
+      "syntax": ["程序结构", "main函数", "printf", "#include"]
+    },
+    {
+      "id": "ch03",
+      "title": "第3章 数据和C",
+      "summary": "整型、浮点型、字符型、类型转换与 scanf。",
+      "keywords": ["输入", "变量"],
+      "syntax": ["整型变量", "浮点类型", "字符类型", "类型转换", "scanf"]
+    },
+    {
+      "id": "ch04",
+      "title": "第4章 字符串和格式化输入/输出",
+      "summary": "char 数组、字符串、strlen 与 printf/scanf 格式。",
+      "keywords": ["字符串", "输入输出"],
+      "syntax": ["char数组", "字符串", "strlen", "printf格式", "scanf"]
+    },
+    {
+      "id": "ch05",
+      "title": "第5章 运算符、表达式和语句",
+      "summary": "算术与赋值运算符、运算符优先级、类型转换。",
+      "keywords": ["运算", "表达式"],
+      "syntax": ["算术运算符", "赋值运算符", "运算符优先级", "类型转换"]
+    },
+    {
+      "id": "ch06",
+      "title": "第6章 C控制语句：循环",
+      "summary": "while、for、嵌套循环与循环控制。",
+      "keywords": ["循环", "for", "while"],
+      "syntax": ["while", "for", "嵌套循环"]
+    },
+    {
+      "id": "ch07",
+      "title": "第7章 C控制语句：分支和跳转",
+      "summary": "if-else、switch、逻辑运算符与跳转。",
+      "keywords": ["分支", "判断", "switch"],
+      "syntax": ["if-else", "switch", "逻辑运算符"]
+    },
+    {
+      "id": "ch08",
+      "title": "第8章 字符输入/输出和输入验证",
+      "summary": "getchar、putchar、EOF 与输入缓冲。",
+      "keywords": ["字符", "输入"],
+      "syntax": ["getchar", "putchar", "EOF"]
+    },
+    {
+      "id": "ch09",
+      "title": "第9章 函数",
+      "summary": "函数定义、参数与返回值、递归。",
+      "keywords": ["函数", "递归"],
+      "syntax": ["函数定义", "参数与return", "递归"]
+    },
+    {
+      "id": "ch10",
+      "title": "第10章 数组和指针",
+      "summary": "一维数组、二维数组、指针与指针算术。",
+      "keywords": ["数组", "指针"],
+      "syntax": ["一维数组", "二维数组", "指针", "指针算术"]
+    },
+    {
+      "id": "ch11",
+      "title": "第11章 字符串和字符串函数",
+      "summary": "strlen、strcmp、strcpy/strcat 与字符串指针。",
+      "keywords": ["字符串", "指针"],
+      "syntax": ["strlen", "strcmp", "strcpy/strcat", "字符串指针"]
+    },
+    {
+      "id": "ch12",
+      "title": "第12章 存储类别、链接和内存管理",
+      "summary": "malloc/free、动态数组与存储类别。",
+      "keywords": ["内存", "动态数组"],
+      "syntax": ["malloc/free", "动态数组", "指针"]
+    },
+    {
+      "id": "ch13",
+      "title": "第13章 文件输入/输出",
+      "summary": "fopen/fclose、fprintf/fscanf 与文件模式。",
+      "keywords": ["文件"],
+      "syntax": ["fopen/fclose", "fprintf/fscanf", "文件模式"]
+    },
+    {
+      "id": "ch14",
+      "title": "第14章 结构和其他数据形式",
+      "summary": "struct、typedef、结构体指针与结构体数组。",
+      "keywords": ["结构体"],
+      "syntax": ["struct", "typedef", "结构体指针", "结构体数组"]
+    },
+    {
+      "id": "ch15",
+      "title": "第15章 位操作",
+      "summary": "位运算、移位与位掩码。",
+      "keywords": ["位运算", "二进制"],
+      "syntax": ["位运算", "移位", "位掩码"]
+    },
+    {
+      "id": "ch16",
+      "title": "第16章 C预处理器和C库",
+      "summary": "#define、宏函数与条件编译。",
+      "keywords": ["宏", "预处理"],
+      "syntax": ["#define", "宏函数", "条件编译"]
+    },
+    {
+      "id": "ch17",
+      "title": "第17章 高级数据表示",
+      "summary": "链表、动态内存与更复杂的数据结构。",
+      "keywords": ["链表", "数据结构"],
+      "syntax": ["链表", "动态内存"]
+    }
+  ]
+}

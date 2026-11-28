@@ -1,6 +1,6 @@
 # Dsh-DL-C — C 语言学习 skill
 
-一个给 C 语言初学者用的 skill：按“小登 / 中登 / 老登”三种模式讲题，配套脚本负责**牛客搜题、组卷、本地判题、记录、生成总结**。
+一个给 C 语言初学者用的 skill：按“小登 / 中登 / 老登”三种模式讲题，每个新名词/函数/算法先解释再使用，配套脚本负责**牛客搜题、按章节组卷、语法覆盖检查、本地判题、记录、生成总结**。
 
 > 非官方工具，与牛客网（NowCoder）无任何关联。
 
@@ -15,7 +15,9 @@ dsh-dl-c/
 ├── scripts/
 │   └── c_tutor.py        # 配套脚本（Python 标准库）
 └── data/
-    └── local_bank.json   # 离线题库（10 道基础题）
+    ├── local_bank.json   # 离线题库（25 道，含章节/语法点/难度）
+    ├── chapters.json     # 第 2–17 章语法清单（参照 C Primer Plus）
+    └── glossary.json     # 26 个常用术语的六段式解释
 ```
 
 ## 安装
@@ -46,11 +48,17 @@ python <skill目录>/scripts/c_tutor.py selftest --online
 # 搜题
 python <skill目录>/scripts/c_tutor.py search 数组 --limit 10
 
-# 出题（小登：按进度过滤，避免超纲）
+# 按章节组卷（保证覆盖该章全部基本语法）
+python <skill目录>/scripts/c_tutor.py practice --chapter 第10章 --mode 中登
+
+# 从难到易排列
+python <skill目录>/scripts/c_tutor.py practice --chapter 第10章 --order hard
+
+# 按进度组 6 题（5 基础 + 1 算法，避免超纲）
 python <skill目录>/scripts/c_tutor.py practice --mode 小登 --progress 变量,分支,循环,数组
 
-# 出题（中登 / 老登：默认走牛客）
-python <skill目录>/scripts/c_tutor.py practice --mode 中登 --topic 排序
+# 查术语的统一解释
+python <skill目录>/scripts/c_tutor.py glossary 指针
 
 # 判题
 python <skill目录>/scripts/c_tutor.py judge --set 20260101-120000 --problem 319811 --code ./answer.c
@@ -67,10 +75,22 @@ python <skill目录>/scripts/c_tutor.py summary --set 20260101-120000 --format d
 |---|---|
 | `--data-dir` | 数据目录，默认 `./.c-tutor` |
 | `--source auto\|nowcoder\|local` | 题目来源，默认 auto（先牛客，失败回退本地） |
+| `--chapter` | 按章节组卷，如 `第10章`、`ch10`、`数组和指针` |
+| `--order easy\|hard` | 题目顺序，默认 easy（由易到难） |
 | `--progress` | 小登模式已学知识点，逗号分隔；按课程顺序展开 |
-| `--topic` | 指定练习重点，如 `数组`、`字符串` |
+| `--topic` | 不指定章节时的练习重点，如 `数组`、`字符串` |
 | `--json` | 输出 JSON，便于程序读取 |
 | `--refresh` | 跳过缓存重新抓取 |
+
+## 章节组卷与语法覆盖
+
+`practice --chapter ...` 会用 `chapters.json` 中该章的语法清单去本地题库做贪心覆盖：
+
+- **基础题**：保证覆盖该章全部基本语法点；
+- **复习题**：从紧邻的前两章补题，避免每章都从 A+B 开始；
+- **挑战题**：本章明显更难的题，或牛客题；没有时会说明。
+
+脚本会打印“语法覆盖”表，指出每个语法点由哪道题覆盖；有 `未覆盖` 项时需要现场补一道。题量以覆盖为准，不强制凑 6 道。
 
 ## 输出位置
 

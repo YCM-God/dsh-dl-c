@@ -1,0 +1,292 @@
+{
+  "version": 1,
+  "note": "常用 C 术语表。每条按「定义 / 为什么 / 语法 / 示例 / 常见错误 / 关联」组织，供讲解时保持一致。",
+  "terms": [
+    {
+      "term": "变量",
+      "chapter": "ch02",
+      "aliases": ["variable"],
+      "definition": "内存中一块有名字、可以修改的存储区域。",
+      "why": "程序运行时要保存数据；变量让数据可以被读写，而不是写死在代码里。",
+      "syntax": "类型 变量名;        例如 int count;",
+      "example": "int count = 0;\ncount = count + 1;",
+      "pitfalls": ["局部变量不初始化时值不确定，不能假设是 0", "变量名区分大小写", "离开作用域后变量失效"],
+      "related": ["数据类型", "常量", "作用域"]
+    },
+    {
+      "term": "数据类型",
+      "chapter": "ch03",
+      "aliases": ["data type", "类型"],
+      "definition": "告诉编译器这块内存按什么格式解释、占多少字节、能表示多大范围。",
+      "why": "同样是二进制，int、float、char 的解释方式不同；类型决定范围、精度和可用的运算。",
+      "syntax": "int / short / long / long long / float / double / char",
+      "example": "int n = 42;\ndouble pi = 3.14159;\nchar ch = 'A';",
+      "pitfalls": ["整数溢出", "float 精度只有约 6~7 位有效数字", "有符号与无符号混用可能出错"],
+      "related": ["变量", "类型转换", "sizeof"]
+    },
+    {
+      "term": "类型转换",
+      "chapter": "ch03",
+      "aliases": ["cast", "强制转换"],
+      "definition": "把一种类型的值转换成另一种类型；分自动转换和强制转换。",
+      "why": "运算、赋值、函数传参时类型经常不一致，需要明确转换规则。",
+      "syntax": "(目标类型)表达式;     例如 (double)a / b",
+      "example": "int a = 7, b = 2;\ndouble x = (double)a / b;   /* 3.5，而不是 3 */",
+      "pitfalls": ["整数除法先丢小数，再转 double 就晚了", "把大范围类型塞进小范围会截断", "有符号/无符号转换可能变成很大的数"],
+      "related": ["数据类型", "运算符优先级"]
+    },
+    {
+      "term": "运算符优先级",
+      "chapter": "ch05",
+      "aliases": ["precedence"],
+      "definition": "一个表达式里有多个运算符时，决定先算谁的规则。",
+      "why": "避免表达式产生歧义；优先级和结合性共同决定求值顺序。",
+      "syntax": "高到低大致：() > 单目 > 算术 > 移位 > 关系 > 相等 > 位与/异或/或 > 逻辑与/或 > 赋值 > 逗号",
+      "example": "int x = 2 + 3 * 4;   /* 14，不是 20 */\nint y = (2 + 3) * 4; /* 20 */",
+      "pitfalls": ["赋值 = 与比较 == 混淆", "位运算优先级低于关系运算", "自增自减写在表达式里容易出错"],
+      "related": ["类型转换", "算术运算符"]
+    },
+    {
+      "term": "字符串",
+      "chapter": "ch04",
+      "aliases": ["string"],
+      "definition": "以 '\\0' 结尾的 char 数组；C 没有独立的字符串类型。",
+      "why": "文本处理的基础；库函数靠结尾的 '\\0' 判断字符串到哪里结束。",
+      "syntax": "char s[] = \"hello\";    /* 占 6 字节，含 '\\0' */",
+      "example": "char s[20] = \"hello\";\nprintf(\"%s %zu\\n\", s, strlen(s));",
+      "pitfalls": ["数组长度要算上 '\\0'", "不能用 == 比较两个字符串", "scanf(\"%s\") 不检查越界"],
+      "related": ["数组", "strlen", "strcmp"]
+    },
+    {
+      "term": "数组",
+      "chapter": "ch10",
+      "aliases": ["array"],
+      "definition": "相同类型元素在内存中连续排列的集合，下标从 0 开始。",
+      "why": "批量保存数据，配合循环处理；也是字符串和很多算法的基础。",
+      "syntax": "类型 数组名[长度];      例如 int a[10];",
+      "example": "int a[5] = {1, 2, 3, 4, 5};\nfor (int i = 0; i < 5; i++) printf(\"%d \", a[i]);",
+      "pitfalls": ["下标越界不会报错，可能改坏其他数据", "长度必须是编译期常量（C99 起可用变长数组）", "数组传给函数会退化成指针，长度信息丢失"],
+      "related": ["指针", "字符串", "二维数组"]
+    },
+    {
+      "term": "二维数组",
+      "chapter": "ch10",
+      "aliases": ["matrix", "多维数组"],
+      "definition": "数组的数组，用两个下标访问；内存里仍按行连续存放。",
+      "why": "表示矩阵、表格、网格等二维数据。",
+      "syntax": "类型 数组名[行数][列数];   例如 int a[3][4];",
+      "example": "int a[2][3] = {{1,2,3},{4,5,6}};\nprintf(\"%d\", a[1][2]);   /* 6 */",
+      "pitfalls": ["行列顺序写反", "传给函数时只能省略第一维，列数必须写", "越界同样不报错"],
+      "related": ["数组", "指针"]
+    },
+    {
+      "term": "指针",
+      "chapter": "ch10",
+      "aliases": ["pointer"],
+      "definition": "存储内存地址的变量；指针的类型决定它指向什么类型、解引用时读多少字节。",
+      "why": "让函数能修改外部数据、动态管理内存、高效遍历数组和字符串。",
+      "syntax": "类型 *指针名;          例如 int *p;\np = &变量;             /* 取地址 */\n* p                     /* 解引用，访问指向的值 */",
+      "example": "int a = 3;\nint *p = &a;\nprintf(\"%d\\n\", *p);   /* 3 */\n*p = 7;                /* a 变成 7 */",
+      "pitfalls": ["未初始化的指针是野指针，不能解引用", "指针类型不匹配会读错字节数", "* 和 & 别用反", "函数返回局部变量的地址会悬空"],
+      "related": ["指针算术", "数组", "malloc/free"]
+    },
+    {
+      "term": "指针算术",
+      "chapter": "ch10",
+      "aliases": ["pointer arithmetic"],
+      "definition": "对指针做加减时，以它指向的类型大小为步长移动，而不是按字节移动。",
+      "why": "让指针可以像迭代器一样遍历数组。",
+      "syntax": "p + n / p - n / p++ / p-- / p2 - p1",
+      "example": "int a[3] = {10, 20, 30};\nint *p = a;\nprintf(\"%d\\n\", *(p + 1));  /* 20 */",
+      "pitfalls": ["越界指针运算未定义", "两个指针相减只对同一数组有意义", "不同类型指针相减步长不同"],
+      "related": ["指针", "数组"]
+    },
+    {
+      "term": "函数",
+      "chapter": "ch09",
+      "aliases": ["function"],
+      "definition": "把一段完成特定任务的代码封装起来，可以重复调用。",
+      "why": "减少重复、分解问题、让程序结构清晰；C 程序由函数组成。",
+      "syntax": "返回类型 函数名(参数列表) {\n    函数体;\n    return 值;\n}",
+      "example": "int add(int a, int b) {\n    return a + b;\n}\nint main(void) { printf(\"%d\", add(2, 3)); }",
+      "pitfalls": ["调用前最好有函数原型", "值传递改不了实参", "返回类型与 return 的值不匹配"],
+      "related": ["参数与返回值", "递归", "函数原型"]
+    },
+    {
+      "term": "参数与返回值",
+      "chapter": "ch09",
+      "aliases": ["parameter", "argument", "return"],
+      "definition": "形参是函数定义里的占位变量，实参是调用时传入的值；return 把结果交回调用者。",
+      "why": "函数通过参数接收输入、通过返回值交出结果，形成清晰的输入输出边界。",
+      "syntax": "int f(int x) { return x * 2; }\nint y = f(3);",
+      "example": "void swap(int *a, int *b) {\n    int t = *a; *a = *b; *b = t;\n}",
+      "pitfalls": ["C 只有值传递，想改实参要传地址", "return 后函数立即结束", "不能返回局部数组的地址"],
+      "related": ["函数", "指针"]
+    },
+    {
+      "term": "递归",
+      "chapter": "ch09",
+      "aliases": ["recursion"],
+      "definition": "函数直接或间接调用自己；必须有终止条件，并把问题缩小。",
+      "why": "适合处理天然递归的结构：阶乘、斐波那契、树、分治。",
+      "syntax": "返回类型 f(参数) {\n    if (终止条件) return 基值;\n    return f(更小的参数);\n}",
+      "example": "long long fact(int n) {\n    if (n <= 1) return 1;\n    return n * fact(n - 1);\n}",
+      "pitfalls": ["缺终止条件会无限递归、栈溢出", "重复子问题导致指数级变慢", "递归深度受栈大小限制"],
+      "related": ["函数", "参数与返回值"]
+    },
+    {
+      "term": "结构体",
+      "chapter": "ch14",
+      "aliases": ["struct"],
+      "definition": "把不同类型的数据组合成一个整体，用成员名访问。",
+      "why": "表示一个有多个属性的对象，比如学生（姓名 + 成绩）、点（x + y）。",
+      "syntax": "struct 结构体名 {\n    类型 成员1;\n    类型 成员2;\n};",
+      "example": "struct Student { char name[32]; int score; };\nstruct Student s = {\"Tom\", 90};\nprintf(\"%s %d\", s.name, s.score);",
+      "pitfalls": ["定义末尾的分号不能丢", "结构体变量不能直接用 == 比较", "赋值是逐成员复制，含指针时要小心浅拷贝"],
+      "related": ["typedef", "结构体指针", "链表"]
+    },
+    {
+      "term": "typedef",
+      "chapter": "ch14",
+      "aliases": ["类型别名"],
+      "definition": "给已有类型起一个新名字，不创建新类型。",
+      "why": "简化冗长的类型名，提高可读性；结构体配合 typedef 很常见。",
+      "syntax": "typedef 原类型 新名字;   例如 typedef unsigned long ulong;",
+      "example": "typedef struct { char name[32]; int score; } Student;\nStudent s;",
+      "pitfalls": ["typedef 不是宏，作用域规则不同", "不要和 #define 混为一谈", "起名要避免和已有类型冲突"],
+      "related": ["结构体", "宏"]
+    },
+    {
+      "term": "宏",
+      "chapter": "ch16",
+      "aliases": ["macro", "#define"],
+      "definition": "预处理阶段的文本替换规则；分对象式宏和函数式宏。",
+      "why": "定义常量、写简短的类型无关代码；但缺少类型检查，调试困难。",
+      "syntax": "#define PI 3.14159\n#define AREA(r) (PI * (r) * (r))",
+      "example": "#define MAX(a, b) ((a) > (b) ? (a) : (b))\nint m = MAX(3, 5);",
+      "pitfalls": ["参数和整体都要加括号", "宏参数可能被求值多次（如 MAX(i++, j++)）", "宏没有作用域和类型检查"],
+      "related": ["预处理", "typedef"]
+    },
+    {
+      "term": "预处理",
+      "chapter": "ch16",
+      "aliases": ["preprocessor"],
+      "definition": "编译之前由预处理器执行的指令，以 # 开头，如 #include、#define、#ifdef。",
+      "why": "引入头文件、定义宏、做条件编译，控制哪些代码参与编译。",
+      "syntax": "#include <stdio.h>\n#define N 10\n#ifdef DEBUG\n...\n#endif",
+      "example": "#ifndef PI\n#define PI 3.14159\n#endif",
+      "pitfalls": ["宏展开不检查类型", "#include 重复包含要配合头文件保护", "条件编译写错会导致代码整段消失"],
+      "related": ["宏", "文件指针"]
+    },
+    {
+      "term": "malloc/free",
+      "chapter": "ch12",
+      "aliases": ["动态内存", "堆内存"],
+      "definition": "malloc 在堆上申请指定字节数的内存并返回 void*；free 释放这块内存。",
+      "why": "数组长度要运行时才知道时，用堆内存按需分配。",
+      "syntax": "void *malloc(size_t size);\nvoid free(void *ptr);",
+      "example": "int *a = malloc(n * sizeof(int));\nif (a == NULL) return 1;\n/* 使用 a */\nfree(a);",
+      "pitfalls": ["必须检查 malloc 是否返回 NULL", "malloc/free 要配对，否则内存泄漏", "free 后不能再用，也不能重复 free", "不要 free 非 malloc 的地址"],
+      "related": ["指针", "动态数组", "链表"]
+    },
+    {
+      "term": "文件指针",
+      "chapter": "ch13",
+      "aliases": ["FILE*", "文件流"],
+      "definition": "FILE * 类型的指针，代表一个打开的文件流，供标准 I/O 函数读写。",
+      "why": "把数据持久化到磁盘，或从文件批量读入数据。",
+      "syntax": "FILE *fp = fopen(\"data.txt\", \"r\");\nif (fp == NULL) { /* 处理失败 */ }\nfclose(fp);",
+      "example": "FILE *fp = fopen(\"data.txt\", \"w\");\nfprintf(fp, \"%d\\n\", 42);\nfclose(fp);",
+      "pitfalls": ["打开失败返回 NULL，必须检查", "\"r\" 和 \"w\" 模式区别很大", "忘记 fclose 可能丢数据", "读写模式与文件是否存在不匹配"],
+      "related": ["预处理", "结构体"]
+    },
+    {
+      "term": "链表",
+      "chapter": "ch17",
+      "aliases": ["linked list"],
+      "definition": "由节点组成的动态数据结构，每个节点保存数据和指向下一个节点的指针。",
+      "why": "插入删除比数组灵活，长度可以动态增长；是学习数据结构的起点。",
+      "syntax": "struct Node {\n    int data;\n    struct Node *next;\n};",
+      "example": "struct Node *head = NULL;\n/* 头插法 */\nstruct Node *p = malloc(sizeof *p);\np->data = 1;\np->next = head;\nhead = p;",
+      "pitfalls": ["丢失头指针会找不到整条链表", "插入/删除时断链", "忘记 free 造成内存泄漏", "空链表和单节点要单独处理"],
+      "related": ["结构体", "malloc/free", "指针"]
+    },
+    {
+      "term": "位运算",
+      "chapter": "ch15",
+      "aliases": ["bitwise", "按位运算"],
+      "definition": "直接对整数的二进制位做与、或、异或、取反、移位。",
+      "why": "做掩码、标志位、高效计算，也是理解底层表示的基础。",
+      "syntax": "& | ^ ~ << >>",
+      "example": "int n = 5;            /* 0101 */\nint low = n & 1;      /* 1 */\nint cnt = 0;\nwhile (n) { cnt += n & 1; n >>= 1; }",
+      "pitfalls": ["位运算优先级低于关系运算", "移位位数超过类型宽度未定义", "有符号负数右移的行为依赖实现", "& 和 && 别混"],
+      "related": ["数据类型", "运算符优先级"]
+    },
+    {
+      "term": "缓冲区",
+      "chapter": "ch08",
+      "aliases": ["buffer", "输入缓冲"],
+      "definition": "输入/输出时先暂存数据的内存区域，程序按需读取或刷新。",
+      "why": "减少系统调用次数；也解释了为什么 scanf 后残留换行、getchar 会读到它。",
+      "syntax": "由标准库管理，通常不需要手动声明；可用 fflush 刷新输出缓冲。",
+      "example": "int n; scanf(\"%d\", &n);\ngetchar();   /* 吃掉数字后面的换行 */",
+      "pitfalls": ["scanf 读数字后换行留在缓冲区", "混用 scanf 和 getchar 要小心", "输出没换行时可能看不到（缓冲）"],
+      "related": ["EOF", "getchar", "scanf"]
+    },
+    {
+      "term": "EOF",
+      "chapter": "ch08",
+      "aliases": ["End Of File"],
+      "definition": "文件结束标志，标准库通常定义为 -1；getchar 读到结尾时返回它。",
+      "why": "让循环知道输入已经结束，而不是靠猜长度。",
+      "syntax": "int c;\nwhile ((c = getchar()) != EOF) { ... }",
+      "example": "int c, n = 0;\nwhile ((c = getchar()) != EOF) n++;\nprintf(\"%d\", n);",
+      "pitfalls": ["用 char 接收 getchar 的返回值可能无法正确判断 EOF", "终端里用 Ctrl+Z（Windows）或 Ctrl+D（Linux/macOS）输入 EOF"],
+      "related": ["缓冲区", "getchar"]
+    },
+    {
+      "term": "printf",
+      "chapter": "ch02",
+      "aliases": ["格式化输出"],
+      "definition": "按格式字符串把数据输出到标准输出。",
+      "why": "最常用的输出方式；格式符决定如何解释后面的参数。",
+      "syntax": "printf(\"格式\", 参数1, 参数2, ...);",
+      "example": "int n = 42;\nprintf(\"%d %5.2f %c\\n\", n, 3.14159, 'A');",
+      "pitfalls": ["格式符与参数类型不匹配", "%d 输出 double 是未定义行为", "字符串要用 %s，字符用 %c", "忘记换行 \\n"],
+      "related": ["scanf", "字符串"]
+    },
+    {
+      "term": "scanf",
+      "chapter": "ch03",
+      "aliases": ["格式化输入"],
+      "definition": "按格式字符串从标准输入读取数据。",
+      "why": "读取用户输入的基础函数；返回成功匹配的参数个数。",
+      "syntax": "scanf(\"格式\", &变量1, &变量2, ...);",
+      "example": "int a, b;\nif (scanf(\"%d %d\", &a, &b) == 2) printf(\"%d\", a + b);",
+      "pitfalls": ["普通变量必须加 &（字符串数组名除外）", "%s 不限制长度会越界", "不检查返回值可能读到未初始化的值", "格式里的空格/换行行为要理解"],
+      "related": ["printf", "缓冲区", "EOF"]
+    },
+    {
+      "term": "strlen",
+      "chapter": "ch11",
+      "aliases": ["字符串长度"],
+      "definition": "返回字符串的字符数，不包含结尾的 '\\0'。",
+      "why": "遍历、分配空间、判断长度时常用；需要 #include <string.h>。",
+      "syntax": "size_t strlen(const char *s);",
+      "example": "char s[] = \"hello\";\nprintf(\"%zu\", strlen(s));   /* 5 */",
+      "pitfalls": ["不是数组的容量", "字符串必须以 '\\0' 结尾", "返回值类型是 size_t（无符号）"],
+      "related": ["字符串", "strcmp"]
+    },
+    {
+      "term": "strcmp",
+      "chapter": "ch11",
+      "aliases": ["字符串比较"],
+      "definition": "按字典序比较两个字符串，返回负、零、正数。",
+      "why": "C 不能用 == 比较字符串内容；strcmp 才是逐字符比较。",
+      "syntax": "int strcmp(const char *a, const char *b);",
+      "example": "if (strcmp(a, b) == 0) printf(\"相等\");\nif (strcmp(a, b) < 0) printf(\"a 在前\");",
+      "pitfalls": ["返回 0 才表示相等", "比较的是字符编码顺序，不是长度", "不要拿 strcmp 的结果和 1 比较"],
+      "related": ["字符串", "strlen"]
+    }
+  ]
+}

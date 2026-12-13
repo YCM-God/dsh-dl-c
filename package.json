@@ -1,0 +1,40 @@
+{
+  "name": "dsh-dl-c",
+  "version": "1.0.0",
+  "description": "DeepSeek Harness bundle that installs the dsh-dl-c C language learning skill.",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "assets",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" }
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "skill",
+    "c-language"
+  ],
+  "license": "MIT",
+  "author": "YCM-God",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/YCM-God/dsh-dl-c.git"
+  },
+  "homepage": "https://github.com/YCM-God/dsh-dl-c#readme",
+  "bugs": {
+    "url": "https://github.com/YCM-God/dsh-dl-c/issues"
+  }
+}

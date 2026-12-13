@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "C language tutor",
+    "description": "Adds the dsh-dl-c skill: tutors C problems in beginner, standard, or advanced mode, builds chapter practice sets, judges solutions locally with gcc/clang, and writes study summaries. Requires Python 3.8+ and a C compiler; submitted code runs on your machine without a sandbox."
+  }
+}

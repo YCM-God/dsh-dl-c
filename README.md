@@ -1,138 +1,114 @@
-# Dsh-DL-C — C 语言学习 skill
+# dsh-dl-c 插件包 · C 语言学习陪练
 
-一个给 C 语言初学者用的 skill：按“小登 / 中登 / 老登”三种模式讲题，每个新名词/函数/算法先解释再使用，配套脚本负责**牛客搜题、按章节组卷、语法覆盖检查、本地判题、记录、生成总结**。
+把 [dsh-dl-c](https://github.com/YCM-God/dsh-dl-c) 这个 C 语言学习 skill 打包成 DeepSeek Harness 插件（bundle）。装上后 **插件** 面板里会多一行「C 语言学习陪练」，会话中照常按触发词使用，不用再手动往 `~/.dsh/skills/` 里拷文件夹。
 
-> 非官方工具，与牛客网（NowCoder）无任何关联。
+本仓库根目录就是插件包；技能本体在 `assets/`（`SKILL.md`、`scripts/c_tutor.py`、`data/*.json`）。
+
+## 安装
+
+### 方式一：在 DSH 里按 GitHub 地址安装（推荐）
+
+打开 **插件 → 添加插件**，输入：
+
+```
+github:YCM-God/dsh-dl-c
+```
+
+也可以填完整仓库地址 `https://github.com/YCM-God/dsh-dl-c`。DSH 会用 pnpm 从 GitHub 拉取并安装本包，随后在组合里插入一行 `dsh-dl-c`。
+
+> 需要能访问 GitHub。国内网络打不开时，用下面方式二（先用镜像下载 ZIP）。
+
+### 方式二：本地目录
+
+1. 下载本仓库（GitHub 打不开就用镜像）：
+   - 镜像 ZIP：`https://gh-proxy.com/https://github.com/YCM-God/dsh-dl-c/archive/refs/heads/main.zip`
+   - 或 `https://ghfast.top/https://github.com/YCM-God/dsh-dl-c/archive/refs/heads/main.zip`
+2. 解压，得到 `dsh-dl-c-main/`（里面有 `package.json`）。
+3. **插件 → 添加插件**，选择这个目录。
+4. 确认插件行「C 语言学习陪练」已启用，新开会话即可。
+
+### 方式三：npm / tarball
+
+```bash
+# 发布者执行一次，包名 dsh-dl-c 目前未被占用
+npm publish
+```
+
+发布后，别人在 **插件 → 添加插件** 里输入 `dsh-dl-c` 即可。也可以用 `npm pack` 产出的 `dsh-dl-c-1.0.0.tgz`，按方式二选文件所在目录安装。
+
+### 方式四：仍然手动放技能目录（不需要插件）
+
+把 `assets/` 里的内容整个复制成 `~/.dsh/skills/dsh-dl-c/`（`SKILL.md` 必须在该目录第一层），重开会话即可。这是旧办法，和插件版互不影响。
+
+## 使用
+
+触发方式与普通 skill 完全一致：
+
+- 「帮我讲这道 C 题」「解释一下指针」「第 10 章练习」「看看这段代码哪里错了」
+- 开始任何 C 学习任务前，先介绍小登 / 中登 / 老登三档差异，由你选择后再组卷
+- 判题、总结的数据默认写到当前工作区的 `./.c-tutor/`，可用 `--data-dir` 改
+
+## 运行要求
+
+| 依赖 | 说明 |
+|---|---|
+| Python 3.8+ | `scripts/c_tutor.py` 只用标准库 |
+| gcc 或 clang | 判题编译用；Windows 推荐 MSYS2 / MinGW |
+| 网络（可选） | 能访问 `https://ac.nowcoder.com`；失败自动回退 `data/local_bank.json` 离线题库 |
+| python-docx（可选） | `summary --format docx` 用；缺失时退化为 Markdown |
+
+## 已知限制
+
+- 判题是本地精确输出比对（数字允许 1e-6 误差），没有隐藏测试；多解 / 特殊评测题会被跳过；
+- 用户代码在本机编译运行，只设 5 秒超时，**不是安全沙箱**，不要运行不可信代码；
+- 牛客有反爬 / 限流，抓取可能失败，脚本会回退本地题库；
+- 页面结构变化可能导致解析失效，属预期兜底范围。
+
+## 和手动安装版的关系
+
+如果本机 `~/.dsh/skills/dsh-dl-c/` 已有同名技能，两者并存时**以用户目录那份为准**（插件提供的技能排名 600，用户目录 400，数字小的优先），方便本地改动优先。想只用插件版本，删掉该目录即可。反过来说：插件版装好后若发现技能基目录仍指向 `~/.dsh/skills/dsh-dl-c`，就是这层优先级在起作用。
 
 ## 目录结构
 
 ```
-dsh-dl-c/
-├── SKILL.md              # skill 主文件（触发词、模式、流程）
-├── README.md             # 本文件
-├── LICENSE               # MIT
-├── .gitignore
-├── scripts/
-│   └── c_tutor.py        # 配套脚本（Python 标准库）
-└── data/
-    ├── local_bank.json   # 离线题库（25 道，含章节/语法点/难度）
-    ├── chapters.json     # 第 2–17 章语法清单（参照 C Primer Plus）
-    └── glossary.json     # 26 个常用术语的六段式解释
+.
+├── package.json          # 包清单，声明 dsh.bundle.patch
+├── cordis.patch.yml      # 插入插件行 id: dsh-dl-c
+├── index.js              # 读取 assets/SKILL.md，注册技能提供者
+├── icon.svg              # 插件图标（36×36）
+├── locale/{en,zh}.json   # 插件标题与说明
+├── assets/               # 技能本体（原样随包分发）
+│   ├── SKILL.md
+│   ├── scripts/c_tutor.py
+│   └── data/*.json
+├── README.md
+└── LICENSE
 ```
 
-## 安装
+## 维护者：发布到 GitHub
 
-把整个 `dsh-dl-c` 文件夹放进本机 skills 目录：
-
-```
-C:\Users\<你的用户名>\.dsh\skills\dsh-dl-c\
-```
-
-装好后新开一个会话，在 C 语言相关提问时就会触发。
-
-## 依赖
-
-- Python 3.8+（只用标准库）
-- gcc 或 clang（判题用；Windows 推荐 MSYS2 / MinGW）
-- 可选：`python-docx`（`summary --format docx` 用）
-- 联网：能访问 `https://ac.nowcoder.com`；失败会自动回退本地题库
-
-## 快速开始
-
-在任意工作目录（脚本把数据写到 `./.c-tutor/`）：
+本仓库按「插件包即仓库根目录」组织，推上去即可被 `github:YCM-God/dsh-dl-c` 安装：
 
 ```bash
-# 自检
-python <skill目录>/scripts/c_tutor.py selftest --online
-
-# 搜题
-python <skill目录>/scripts/c_tutor.py search 数组 --limit 10
-
-# 开始前先介绍模式并让用户选（--mode 必填）
-python <skill目录>/scripts/c_tutor.py modes
-
-# 按章节组卷（保证覆盖该章全部基本语法）
-python <skill目录>/scripts/c_tutor.py practice --chapter 第10章 --mode 中登
-
-# 从难到易排列
-python <skill目录>/scripts/c_tutor.py practice --chapter 第10章 --mode 中登 --order hard
-
-# 按进度组 6 题（5 基础 + 1 算法，避免超纲）
-python <skill目录>/scripts/c_tutor.py practice --mode 小登 --progress 变量,分支,循环,数组
-
-# 查术语的统一解释
-python <skill目录>/scripts/c_tutor.py glossary 指针
-
-# 判题
-python <skill目录>/scripts/c_tutor.py judge --set 20260101-120000 --problem 319811 --code ./answer.c
-
-# 总结（DOCX；没有 python-docx 时自动退化为 Markdown）
-python <skill目录>/scripts/c_tutor.py summary --set 20260101-120000 --format docx
+git init -b main            # 仓库已初始化时可跳过
+git add -A
+git commit -m "feat: package dsh-dl-c skill as a DSH plugin bundle"
+git remote add origin https://github.com/YCM-God/dsh-dl-c.git
+git push -u origin main
 ```
 
-`--data-dir` 可以写在子命令前或后，默认 `.c-tutor`。
+如果远端已有旧内容（旧版是裸 skill 目录），二选一：
 
-## 常用参数
+- 保留旧提交：在能访问 GitHub 的机器上 `git clone`，把本目录文件覆盖进去，`git commit && git push`；
+- 直接替换：`git push --force -u origin main`（旧历史会丢失，但 `assets/` 仍保留技能全部文件）。
 
-| 参数 | 说明 |
-|---|---|
-| `--data-dir` | 数据目录，默认 `./.c-tutor` |
-| `--mode 小登\|中登\|老登` | **必填**。先介绍模式差异并让用户选择，再组卷 |
-| `--source auto\|nowcoder\|local` | 题目来源，默认 auto（先牛客，失败回退本地） |
-| `--chapter` | 按章节组卷，如 `第10章`、`ch10`、`数组和指针` |
-| `--order easy\|hard` | 题目顺序，默认 easy（由易到难） |
-| `--progress` | 小登模式已学知识点，逗号分隔；按课程顺序展开 |
-| `--topic` | 不指定章节时的练习重点，如 `数组`、`字符串` |
-| `--json` | 输出 JSON，便于程序读取 |
-| `--refresh` | 跳过缓存重新抓取 |
+发布后自测：
 
-## 模式选择
-
-开始任何 C 学习任务前，先介绍三个模式并让用户选；**不要默认、不要先解题再补问**。`practice` 的 `--mode` 是必填参数，没选模式无法组卷。
-
-| 模式 | 适合 | 讲解深度 | 代码要求 | 知识范围 |
-|---|---|---|---|---|
-| 小登 | 初学者 | 六段式全讲 | 关键行逐行注释 | 只用已学语法、当前章节 |
-| 中登 | 常规进度 | 定义、为什么、示例、常见错误 | 逻辑行注释 ≥ 50% | 可跨章节综合 |
-| 老登 | 进阶 | 关键点、取舍、边界 | 关键处注释 | 可扩展相关知识点 |
-
-## 章节组卷与语法覆盖
-
-`practice --chapter ...` 会用 `chapters.json` 中该章的语法清单去本地题库做贪心覆盖：
-
-- **基础题**：保证覆盖该章全部基本语法点；
-- **复习题**：从紧邻的前两章补题，避免每章都从 A+B 开始；
-- **挑战题**：本章明显更难的题，或牛客题；没有时会说明。
-
-脚本会打印“语法覆盖”表，指出每个语法点由哪道题覆盖；有 `未覆盖` 项时需要现场补一道。题量以覆盖为准，不强制凑 6 道。
-
-## 输出位置
-
+```bash
+# 在一个空目录里验证包能被 pnpm 拉取
+pnpm add github:YCM-God/dsh-dl-c
 ```
-.c-tutor/
-├── cache/         # 牛客页面缓存
-├── runs/          # 套题 JSON、作答文件
-├── summaries/     # 学习总结
-└── session.json   # 会话状态
-```
-
-## 已知限制
-
-- 牛客有反爬/限流；脚本带 1.2 秒限速、缓存和 3 次重试，仍可能失败，此时用 `--source local`。
-- 题面里的公式是图片，脚本取 `alt` 文本，复杂公式可能不完整；以样例为准。
-- 特殊评测（多解）题目会被自动跳过，因为本地只做精确输出比对。
-- 判题按样例精确匹配（数字允许 1e-6 误差），没有隐藏测试。
-- 用户代码在本地运行，脚本只设 5 秒超时，**不是安全沙箱**。
-- 页面结构变化可能导致解析失效；脚本内置本地题库作为兜底。
-
-## 免责声明
-
-- 本项目是非官方工具，与牛客网无关联，不代表其立场。
-- 脚本只在运行时读取牛客公开题目页，不内置题面、题解；请遵守牛客用户协议与 robots 规则，不要用于批量采集。
-- 题目与题解版权归牛客及原作者所有；仓库不附带抓取内容。
-- 判题会在本地编译并运行用户代码，没有沙箱，请勿运行不可信代码。
-- 仅用于学习。考试、测评、竞赛场景请只用思路提示，不要直接抄答案。
 
 ## 许可证
 
-[MIT](LICENSE)
+MIT，见 [LICENSE](LICENSE)。本项目为个人学习工具，与牛客网无关联。

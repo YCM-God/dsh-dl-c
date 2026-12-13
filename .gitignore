@@ -1,21 +1,6 @@
-# 运行时数据
-.c-tutor/
-
-# Python
-__pycache__/
-*.py[cod]
-*.egg-info/
-.venv/
-venv/
-
-# C 编译产物
-*.exe
-*.o
-*.obj
-*.out
-
-# 编辑器 / 系统
-.vscode/
-.idea/
+node_modules/
+*.tgz
+*.log
 .DS_Store
 Thumbs.db
+.c-tutor/

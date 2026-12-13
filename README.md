@@ -85,22 +85,17 @@ npm publish
 └── LICENSE
 ```
 
-## 维护者：发布到 GitHub
+## 维护者：更新仓库
 
-本仓库按「插件包即仓库根目录」组织，推上去即可被 `github:YCM-God/dsh-dl-c` 安装：
+仓库从提交 `b6d3ba6` 起就是插件包布局，之后的改动直接提交推送即可：
 
 ```bash
-git init -b main            # 仓库已初始化时可跳过
 git add -A
-git commit -m "feat: package dsh-dl-c skill as a DSH plugin bundle"
-git remote add origin https://github.com/YCM-God/dsh-dl-c.git
-git push -u origin main
+git commit -m "docs: ..."
+git push
 ```
 
-如果远端已有旧内容（旧版是裸 skill 目录），二选一：
-
-- 保留旧提交：在能访问 GitHub 的机器上 `git clone`，把本目录文件覆盖进去，`git commit && git push`；
-- 直接替换：`git push --force -u origin main`（旧历史会丢失，但 `assets/` 仍保留技能全部文件）。
+改造前的裸 skill 内容保留在历史里（`git show 038b27d:SKILL.md` 可查看），需要时也能取回。
 
 发布后自测：
 

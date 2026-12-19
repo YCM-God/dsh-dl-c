@@ -1,6 +1,6 @@
 {
   "name": "dsh-dl-c",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "DeepSeek Harness bundle that installs the dsh-dl-c C language learning skill.",
   "type": "module",
   "exports": {

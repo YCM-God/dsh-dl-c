@@ -23,16 +23,20 @@ description: Use when the user asks for help with C language learning — solvin
 | `python scripts/c_tutor.py search <关键词> [--limit 10]` | 在牛客网搜题，失败自动回退本地题库 |
 | `python scripts/c_tutor.py fetch <题号>` | 拉取一道题的题面与样例 |
 | `python scripts/c_tutor.py modes` | 打印三个模式的差异，供你介绍给用户 |
+| `python scripts/c_tutor.py state` | 查看当前模式、已学知识点、历史练习完成度 |
 | `python scripts/c_tutor.py practice --chapter 第10章 --mode 中登` | 按章节组卷，保证覆盖该章基本语法 |
-| `python scripts/c_tutor.py practice --mode 小登 --progress 变量,循环,数组` | 按进度组 6 题（5 基础 + 1 算法） |
+| `python scripts/c_tutor.py practice --mode 小登 --progress 变量,分支` | 按已学知识点字面范围组题（不再悄悄补全） |
+| `python scripts/c_tutor.py practice --mode 小登 --progress 学到数组` | 累计进度：数组及之前的知识点；也可写 `学到第10章`、`ch10` |
+| `python scripts/c_tutor.py practice --mode 中登 --wrong` | 错题重练：把历史记录里最近一次仍未通过的题重新组卷 |
 | `python scripts/c_tutor.py practice --chapter 第10章 --mode 中登 --order hard` | 从难到易排列 |
+| `python scripts/c_tutor.py hint --set <套题id> --problem <题号> [--level 1]` | 查看逐级提示（默认第 1 级；题库暂无更高级时只给现有最高级） |
 | `python scripts/c_tutor.py glossary 指针` | 查术语的统一解释（定义/语法/示例/坑） |
 | `python scripts/c_tutor.py glossary --list` | 列出术语表 |
-| `python scripts/c_tutor.py judge --set <套题id> --problem <题号> --code <文件>` | 编译并逐样例判题 |
-| `python scripts/c_tutor.py run --code <文件> [--input <文件或字符串>]` | 只运行，不判题 |
+| `python scripts/c_tutor.py judge --set <套题id> --problem <题号> --code <文件>` | 编译并逐样例判题，展示编译警告与失败样例的期望/实际 |
+| `python scripts/c_tutor.py judge --set <套题id> --all` | 批量判题：遍历各题作答文件，未作答的跳过 |
+| `python scripts/c_tutor.py run --code <文件> [--input <文件或字符串>] [--sanitize]` | 只运行，不判题；非零退出或超时返回非 0 |
 | `python scripts/c_tutor.py record --set <套题id> --problem <题号> --note "..."` | 记录薄弱点 |
 | `python scripts/c_tutor.py summary --set <套题id> [--format docx]` | 生成学习总结 |
-| `python scripts/c_tutor.py state` | 查看当前会话 |
 | `python scripts/c_tutor.py selftest --online` | 自检编译器、题库、章节、术语表、联网 |
 
 约定：
@@ -40,7 +44,11 @@ description: Use when the user asks for help with C language learning — solvin
 - 下文 `python scripts/c_tutor.py` 是占位写法，实际调用时补全为本 skill 目录下的完整路径；在 skill 目录内可直接运行。
 - 数据默认写到当前工作区的 `.c-tutor/`（缓存、套题、作答、总结），可用 `--data-dir` 改。
 - 脚本输出人类可读文本；需要给程序读时加 `--json`。
-- `judge` 退出码：0 全过，1 有样例未过，2 编译或环境错误。
+- `judge` 退出码：0 全过，1 有样例未过，2 编译或环境错误；`judge --all`：0 所有已作答题目全过，1 有未通过/编译错误或没有作答。
+- `judge` / `run` 可选 `--sanitize` 启用 ASan/UBSan，需要当前编译器带对应运行库；不支持时按报错提示去掉该参数。
+- `summary --format docx` 需要 python-docx；缺失时保留已生成的 Markdown 并返回 0，不当作失败。
+- `--wrong` 只看每道题在所有历史套题里的**最新一次**结果（fail / compile_error 才算错题，之后 pass 即移出）；重练不设模式难度上限。
+- `hint` 优先读题目的 `hints` 数组，兼容单条 `hint`；当前题库每题只有 1 级提示，请求更高级别会给出最高级并说明。
 - 脚本不可用（没有 Python 或 gcc）时，退回纯讲解 + 静态分析，不要假装运行过。
 
 ## 概念解释规范（参照 C Primer Plus）
@@ -68,12 +76,13 @@ description: Use when the user asks for help with C language learning — solvin
 
 ## 开始前：先介绍模式，再让用户选
 
-**每次开始新的 C 学习任务（题目、代码 review、章节练习、知识点讲解）前，必须先做两件事：**
+**开始 C 学习任务前，先确认模式当前状态：**
 
-1. 介绍三个模式的区别——不是只报名字，要讲清“适合谁、怎么讲、代码什么要求、知识范围”。
-2. 问用户选哪个。**用户明确选择后，才继续解题或组卷。**
+1. 先看会话状态（`python scripts/c_tutor.py state`）：若 `模式` 已记录（如上次已选“小登”），**直接沿用**，不要每次任务都重复让用户选。
+2. 若显示“未选择”，或者本次换了数据目录/新会话没有记录：介绍三个模式的区别——不是只报名字，要讲清“适合谁、怎么讲、代码什么要求、知识范围”，再问用户选哪个。**用户明确选择后，才继续解题或组卷。**
+3. 用户在本条消息里已经说了模式（例如“用小登”），直接确认并使用该模式；脚本会把模式写入会话。此前未选择又未说明时，不要默认、不要替用户选、不要先解了再补问，停在选模式这一步，最多再简短提醒一次。
 
-不要默认、不要替用户选、不要先解了再补问。用户在本条消息里已经说了模式（例如“用小登”），可以直接确认并开始；否则停在这一步等待，最多再简短提醒一次。
+首次选择时的介绍模板（可直接照用）：
 
 介绍模板（可直接照用）：
 
@@ -95,8 +104,16 @@ description: Use when the user asks for help with C language learning — solvin
 
 - “逻辑行”指去掉空行和纯 `{`、`}` 行之后的代码行。
 - 注释解释“为什么”，不要复述语句。
-- 小登的进度只问一次，记录在本轮对话里，后续不再重复追问。
-- 模式选定后本次对话沿用；用户说“换模式”立即切换，并复述当前模式。
+- 小登的进度只问一次，通过 `practice --progress ...` 传给脚本并记录在会话（`state` 可查），后续不再重复追问。
+- 模式选定后在同一数据目录的会话里沿用；用户说“换模式”立即切换，并复述当前模式。
+
+### 进度写法（小登）
+
+- **字面范围**：`--progress 变量,分支` 表示只学了这两项，脚本不会再悄悄把“循环/数组/字符串/函数”补进来。只从本地题库选题，并保守地拦截需要未学知识点的题（如位运算、文件、宏等进阶题）。
+- **累计范围**：`--progress 学到数组` 展开为“数组及之前”；`--progress 学到第10章`、`第10章`、`ch10`、`学到ch10` 按章节累计。
+- 未知知识点（如题库不支持的“动态规划”）或越界章节会直接报错并给出可选写法，不静默忽略。
+- `--progress` 与 `--chapter` 同用时，章节组卷以章节范围为准，进度只记录到会话；提示会说明这一点。
+- 组卷说明（notes）必须与实际选中的题一致：脚本在本地题库没有匹配主题而回退到替代题时会写明“本地题库没有匹配「X」，改用《…》替代”。模型转述题目类型时也以实际题目和说明为准。
 
 ## 第一步：判断输入类型
 
@@ -155,6 +172,9 @@ description: Use when the user asks for help with C language learning — solvin
 6. 题量以覆盖为准，可能少于或多于 6 道；不要为了凑 6 道塞超纲题。
 7. 章节题不够时，脚本会补“复习”题（前两章），并尽量加一道“挑战”题；没有挑战题时会说明。
 8. 没有对应章节数据时，退回 `--topic` 或 `--mode` 组卷。
+9. 模式在章节组卷里按难度上限参与筛选（小登建议不超过 900，中登 1300，老登 1900）；若某章题库题全高于上限，脚本会保留覆盖题并在 notes 里说明。章节组卷不要求 `--progress`，同用时只记录进度。
+10. notes 里的“使用本地题库（主题）/没有匹配 X，改用《…》/复习/挑战”等说明必须照实转述，不能把替代题说成原主题。
+11. **错题重练**：`python scripts/c_tutor.py practice --mode <模式> --wrong [--count N]`。脚本会扫描所有历史套题，只取每道题**最新一次**结果为 fail 或 compile_error 的题（之后 pass 就移出），按难度由易到难取前 N 道，角色为“错题重练”；没有错题时会明确报错。错题重练不受模式难度上限限制。
 
 练习要求：
 
@@ -168,30 +188,37 @@ description: Use when the user asks for help with C language learning — solvin
 1. 让用户把答案写到脚本给出的作答文件（或贴到对话里，由你写入该文件）。
 2. 运行：
    `python scripts/c_tutor.py judge --set <套题id> --problem <题号> --code <作答文件>`
-3. 判题结果逐样例展示；未通过时，先讲清“期望 vs 实际”的差异，再让用户改，不要直接给答案。
-4. 用户同意时，可用 `run` 做额外输入测试。
-5. 环境里没有 gcc/clang 时，脚本会报错；此时明确说“无法实际运行，以下结论来自静态分析”。
+   多题都写好作答文件后，可一次运行：`python scripts/c_tutor.py judge --set <套题id> --all`（已有非空作答文件的题逐题判，未作答的列出来并跳过）。
+3. 判题结果逐样例展示；成功编译且有警告时也会显示 `[编译警告]`，可以顺带讲清警告含义。未通过时，先讲清“期望 vs 实际”的差异（judge 会记录首个失败样例的输入、期望、实际），再让用户改，不要直接给答案。
+4. **逐级提示**：需要给提示时用 `python scripts/c_tutor.py hint --set <套题id> --problem <题号> --level 1`（也可直接 `hint --problem local-001`）。一次只给当前请求的一级，不一次性把思路全说完。当前题库每题只有 1 级提示；请求更高级别时脚本会说明“暂无第 N 级”并给出最高级，模型可据此改用追问式提示（先问边界、再问数据结构），不要伪造题库里有更高级提示。
+5. 判题结果会写入套题记录：compile_error/fail 的题自动进入下次 `practice --wrong` 的候选；用户手动复盘时可用 `record --set ... --problem ... --result pass|fail|skip --note "..."` 更新最新结果和备注。
+6. 用户同意时，可用 `run` 做额外输入测试：`python scripts/c_tutor.py run --code <文件> [--input <文件或字符串>] [--sanitize]`。`run` 在程序非零退出或超时时返回 1（仍打印输出/错误），编译失败返回 2。
+7. 指针/数组/动态内存等章节可建议加 `--sanitize`（AddressSanitizer/UBSan）。它依赖编译器自带运行库；本机 MinGW gcc 可能没有 libasan，脚本会报“编译失败”并提示去掉该参数，此时正常不带 `--sanitize` 判题并如实说明。`judge --json` 在编译错误时也会输出结构化 JSON（`ok:false`、`error`），退出码仍为 2。
+8. 环境里没有 gcc/clang 时，脚本会报错；此时明确说“无法实际运行，以下结论来自静态分析”。
 
 ## 运行与验证的边界
 
-- 不要声称“打开 VS Code 帮你运行”——你操作不了编辑器 GUI。
-- 实际做法：脚本在工作区建临时目录，先检查 `gcc`/`clang`，编译运行，把命令、输出、报错原样贴给用户。
-- 需要在本机执行代码、联网或写工作区外文件时，先征得用户同意一次；被拒绝就走静态分析路线。
-- 判题只在本地进行，不上传用户代码；“搜题”只读取牛客公开题目页。
+- 所有编译、判题、运行都通过 `scripts/c_tutor.py` 执行；每次运行在数据目录的 `tmp/` 下建独立临时目录，结束自动清理，不污染工作区。
+- 工具调用是否需要审批由当前 DSH 会话的权限策略决定；被环境拒绝时如实报告并退回纯讲解/静态分析，不绕过。
+- 联网只发生在 `search`、`fetch`、`practice --source auto|nowcoder`、`selftest --online`，只读取 `ac.nowcoder.com` 公开题目页；失败自动回退本地题库，不批量采集。
+- `judge`/`run` 会在本机编译并运行提交的 C 代码；默认 5 秒超时，**不是安全沙箱**。只运行本次练习或用户明确提供的代码，不运行来源不明的程序。`--sanitize` 需要编译器带 ASan/UBSan 运行库，不支持时按报错提示去掉该参数。
+- 判题只在本地进行，不上传用户代码；搜题只读取牛客公开题目页。
 
 ## 总结
 
 触发时机：用户说结束、完成一次“讲解 → 练习 → 判题”闭环，或用户主动要求。
 
 1. 运行 `python scripts/c_tutor.py summary --set <套题id> --format docx`。
-2. 汇总内容：本次知识点、语法覆盖、错误与薄弱点（引用题号/行号）、下一步建议 1–2 条。
-3. 脚本输出 `C学习总结-<套题id>.docx` 到 `.c-tutor/summaries/`；没有 python-docx 时退化为 Markdown，说明原因即可。
-4. 也可以先 `record` 把口头点评记进套题，再生成总结。
+2. 汇总内容：本次知识点、语法覆盖、错误与薄弱点（含最近一次失败样例的输入/期望/实际或编译报错摘要）、**跨套题薄弱点**（扫描全部历史套题，按知识点统计尝试次数、失败次数、失败率）、下一步建议 1–2 条。
+3. 脚本输出 `C学习总结-<套题id>.docx` 到 `.c-tutor/summaries/`（同级还有 `.md`）；DOCX 带标题层级、粗体、行内代码字体、表格和列表。没有 python-docx 时自动保留 Markdown 并返回 0，说明原因即可。
+4. 也可以先 `record` 把口头点评记进套题（带 `--result` 会更新最新结果），再生成总结。
 
 ## 权限与硬性边界
 
-- 默认只读：不执行代码、不联网、不写工作区外文件、不安装软件。
-- 一次只问一个阻塞性问题；用户不答时走默认值，不反复追问。
+- 默认允许：读写当前工作区的数据目录（`.c-tutor/` 或 `--data-dir` 指定的目录）、只读访问本 skill 自带的脚本与数据。
+- 默认不做：写工作区外文件、安装软件、访问 `ac.nowcoder.com` 之外的网络。需要安装 python-docx 等依赖时先说明，再用户同意后操作。
+- 执行脚本（本地编译运行、联网搜题）时按当前会话的工具权限与审批结果执行；被环境拒绝就报告一行并退回静态分析，不绕过。
+- 一次只问一个阻塞性问题；未选择模式/未给进度时按上文停在相应步骤，已记录的模式和进度不反复追问。
 - 用户说“停”立即停止。
 - 用户说明是考试、测评或竞赛场景时，只给思路和检查方法，不直接给完整答案。
 

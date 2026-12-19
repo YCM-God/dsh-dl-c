@@ -18,7 +18,7 @@
         {"input": "1 2", "output": "3"},
         {"input": "-5 3", "output": "-2"}
       ],
-      "hint": "int 装不下 10^9+10^9，用 long long；注意 #include <stdio.h> 和 main 的返回类型。"
+      "hint": "a、b 的绝对值各不超过 10^9，a+b 的范围是 [-2×10^9, 2×10^9]，仍在 32 位 int 范围内；用 long long 求和更稳妥，可避免扩展题目时溢出。注意 #include <stdio.h> 和 main 的返回类型。"
     },
     {
       "id": "local-002",

@@ -5,11 +5,14 @@
 能力：
   search    在牛客网（ac.nowcoder.com）按关键词搜索题目，失败时回退本地题库
   fetch     拉取并缓存一道题的题面与样例
-  practice  生成一套练习（默认 5 道基础 + 1 道算法），写入会话
-  judge     编译并运行用户的 C 代码，逐样例对比输出
+  practice  生成一套练习（默认 5 道基础 + 1 道算法）；支持章节、进度、--wrong 错题重练
+  hint      查看逐级提示（兼容单条 hint 与 hints 数组）
+  judge     编译并运行用户的 C 代码，逐样例对比输出；--all 批量判题
   run       只运行一段 C 代码，不做判题
   record    记录一次练习结果或备注
-  summary   生成 Markdown / DOCX 学习总结
+  summary   生成 Markdown / DOCX 学习总结（含失败详情与跨套题薄弱点）
+  glossary  查询术语解释
+  modes     介绍三种模式
   state     查看当前会话状态
   selftest  自检：gcc、本地题库、可选联网
 
@@ -17,9 +20,11 @@
   - 只用 Python 标准库；gcc/clang 由系统提供。
   - 所有网络请求带缓存与限速；牛客反爬时自动回退本地题库。
   - 判题在本地完成，不上传用户代码。
+  - 判题/运行使用独立临时目录并在结束时清理；超时不是安全沙箱。
 """
 
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -86,20 +91,98 @@ LEARNABLE_TOPICS = [
     "输入输出", "变量", "分支", "循环", "数组",
     "字符串", "函数", "指针", "结构体", "递归", "排序",
 ]
+# 每个可学知识点最早出现的章节，用于「学到第 X 章」的累计展开。
+TOPIC_CHAPTER = {
+    "输入输出": "ch02",
+    "变量": "ch03",
+    "字符串": "ch04",
+    "循环": "ch06",
+    "分支": "ch07",
+    "函数": "ch09",
+    "递归": "ch09",
+    "数组": "ch10",
+    "指针": "ch10",
+    "排序": "ch10",
+    "结构体": "ch14",
+}
+# 题库 topics 里的进阶/细分标签需要哪些已学知识点；未列出的标签默认必须本身已学。
+# "__advanced__" 永远不在 learned 中，用于保守地拦截 小登 进度模式下的高阶章节题。
+TOPIC_REQUIRES = {
+    "数组": ["数组"], "矩阵": ["数组"],
+    "指针": ["指针"], "字符串": ["字符串"], "结构体": ["结构体"],
+    "递归": ["递归"], "排序": ["排序"],
+    "字符": ["变量"], "浮点数": ["变量"], "long long": ["变量"],
+    "运算": ["变量"], "取余": ["变量"], "数学": ["变量"],
+    "switch": ["分支"], "二进制": ["循环"],
+    "内存": ["指针"], "动态内存": ["指针"], "链表": ["指针", "结构体"],
+    "位运算": ["__advanced__"], "宏": ["__advanced__"], "预处理": ["__advanced__"],
+    "文件": ["__advanced__"],
+}
+CN_DIGITS = {"零": 0, "一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
+             "六": 6, "七": 7, "八": 8, "九": 9}
+SET_ID_RE = re.compile(r"^\d{8}-\d{6}(?:-\d+)?$")
+
+
+def _cn_to_int(text):
+    """把 0–99 的简单中文数字转成整数；无法识别时返回 None。"""
+    if not text:
+        return None
+    if "十" not in text:
+        return CN_DIGITS.get(text) if len(text) == 1 else None
+    left, _, right = text.partition("十")
+    tens = CN_DIGITS.get(left, 1) if left else 1
+    ones = CN_DIGITS.get(right, 0) if right else 0
+    return tens * 10 + ones
 
 
 def expand_progress(progress):
-    """按课程顺序把「学到 X」展开成「X 及之前都学过」。"""
+    """解析已学知识点。
+
+    - 普通词（如「变量」「数组」）表示**确切**学过这些点，不再悄悄补全前面的内容。
+    - 「学到X」按课程顺序展开成 X 及之前的内容。
+    - 「第10章」「第十章」「ch10」「学到第10章」按章节累计展开。
+    - 未知词或越界章节抛出 TutorError，而不是静默忽略。
+    """
     if not progress:
         return None
-    learned = set(progress)
-    last = -1
+    learned = set()
+    valid_chapters = {c["id"] for c in load_chapters()["chapters"]}
     for item in progress:
-        if item in LEARNABLE_TOPICS:
-            last = max(last, LEARNABLE_TOPICS.index(item))
-    if last >= 0:
-        learned.update(LEARNABLE_TOPICS[: last + 1])
-    return sorted(learned, key=lambda x: LEARNABLE_TOPICS.index(x) if x in LEARNABLE_TOPICS else 99)
+        raw = (item or "").strip()
+        if not raw:
+            continue
+        token = raw
+        cumulative = False
+        if token.startswith("学到"):
+            cumulative = True
+            token = token[2:].strip(" \t:：,，")
+        m = re.fullmatch(r"第\s*([0-9]+|[零一二三四五六七八九十]+)\s*章", token)
+        ch_num = None
+        if m:
+            ch_num = int(m.group(1)) if m.group(1).isdigit() else _cn_to_int(m.group(1))
+        else:
+            m2 = re.fullmatch(r"ch\s*0*(\d+)", token, re.I)
+            if m2:
+                ch_num = int(m2.group(1))
+        if ch_num is not None:
+            cid = "ch%02d" % ch_num
+            if cid not in valid_chapters:
+                raise TutorError(f"未知章节「{raw}」。可选章节：{', '.join(sorted(valid_chapters))}")
+            for topic in LEARNABLE_TOPICS:
+                mapped = TOPIC_CHAPTER.get(topic)
+                if mapped and int(mapped[2:]) <= ch_num:
+                    learned.add(topic)
+            continue
+        if token not in LEARNABLE_TOPICS:
+            raise TutorError(
+                f"未知进度项「{raw}」。可写知识点：{'、'.join(LEARNABLE_TOPICS)}；"
+                "或写「学到X」「第10章」「ch10」表示累计进度。"
+            )
+        if cumulative:
+            learned.update(LEARNABLE_TOPICS[: LEARNABLE_TOPICS.index(token) + 1])
+        else:
+            learned.add(token)
+    return sorted(learned, key=LEARNABLE_TOPICS.index)
 RESULT_LABELS = {
     "pass": "通过",
     "fail": "未通过",
@@ -215,8 +298,8 @@ def load_session(data_dir):
         except (json.JSONDecodeError, OSError):
             pass
     return {
-        "version": 1,
-        "mode": "中登",
+        "version": 2,
+        "mode": None,
         "progress": [],
         "sets": [],
         "used": [],
@@ -650,30 +733,41 @@ def detect_topics(problem):
 
 
 def pick_local(topic, cap, exclude, bank, progress=None):
+    """从本地题库挑一道题。
+
+    找不到匹配 topic 的题时允许回退到任意合适难度的题，但会在返回值的
+    ``_pick`` 字段里如实记录 requested / matched，供组卷说明使用。
+    """
     learned = set(progress) if progress else None
-    candidates = []
-    for p in bank["problems"]:
+
+    def allowed(p):
         if p["id"] in exclude:
-            continue
-        if p["difficulty"] and cap and p["difficulty"] > cap:
-            continue
+            return False
+        if p.get("difficulty") and cap and p["difficulty"] > cap:
+            return False
         if learned is not None:
-            missing = [t for t in p["topics"] if t in LEARNABLE_TOPICS and t not in learned]
-            if missing:
-                continue
-        haystack = " ".join([p["title"], p["statement"], " ".join(p["topics"])])
-        if topic and topic not in haystack:
-            continue
-        candidates.append(p)
-    if not candidates:
-        for p in bank["problems"]:
-            if p["id"] in exclude or (cap and p["difficulty"] > cap):
-                continue
-            if learned is not None:
-                missing = [t for t in p["topics"] if t in LEARNABLE_TOPICS and t not in learned]
-                if missing:
+            for t in p.get("topics", []):
+                if t in learned:
                     continue
-            candidates.append(p)
+                requires = TOPIC_REQUIRES.get(t, [t])
+                if any(req not in learned for req in requires):
+                    return False
+        return True
+
+    pool = [p for p in bank["problems"] if allowed(p)]
+    candidates = []
+    if topic:
+        for p in pool:
+            haystack = " ".join([p["title"], p["statement"], " ".join(p["topics"])])
+            if topic in haystack:
+                candidates.append(p)
+    else:
+        candidates = list(pool)
+    matched = bool(candidates) or not topic
+    fallback_used = False
+    if not candidates:
+        candidates = pool
+        fallback_used = True
     if not candidates:
         return None
     candidates.sort(key=lambda p: p["difficulty"])
@@ -682,7 +776,37 @@ def pick_local(topic, cap, exclude, bank, progress=None):
     p["url"] = f"local://{p['id']}"
     p["samples"] = p["samples"]
     p["topics"] = p["topics"]
+    p["_pick"] = {
+        "requested": topic,
+        "matched": matched and not fallback_used,
+        "fallback": fallback_used,
+    }
     return p
+
+
+def _topics_text(problem, limit=3):
+    topics = problem.get("topics") or problem.get("syntax") or []
+    return "、".join(topics[:limit]) or "综合"
+
+
+def _local_pick_note(index, picked, requested, algo=False):
+    """生成与实际选中题一致的组卷说明，避免「说明写循环、实际给分支」。"""
+    info = picked.get("_pick") or {}
+    label = "算法题" if algo else f"第 {index} 题"
+    if requested and not info.get("matched", True):
+        return (
+            f"{label}：本地题库没有匹配「{requested}」的题目，"
+            f"改用《{picked['title']}》（{_topics_text(picked)}）替代。"
+        )
+    if requested:
+        return f"{label}使用本地题库（{requested}）。"
+    return f"{label}使用本地题库。"
+
+
+def _strip_internal_fields(problem):
+    for key in [k for k in problem if k.startswith("_")]:
+        problem.pop(key, None)
+    return problem
 
 
 # ---------------------------------------------------------------------------
@@ -726,12 +850,26 @@ def build_chapter_problems(ch, mode, count, data_dir, refresh, source, order):
     chapter_index = {c["id"]: i for i, c in enumerate(chapters)}
     chapter_pos = chapter_index[ch["id"]]
     bank = load_local_bank()
-    candidates = [
+    all_candidates = [
         p for p in bank["problems"]
         if ch["id"] in p.get("chapters", [p.get("chapter")])
     ]
-    if not candidates:
+    if not all_candidates:
         raise TutorError(f"{ch['title']} 还没有本地题目，请换一章或用 --topic 组卷。")
+
+    build_notes = []
+    cap = MODE_RATING.get(mode, 1900)
+    candidates = [p for p in all_candidates if not p.get("difficulty") or p["difficulty"] <= cap]
+    if not candidates:
+        candidates = all_candidates
+        build_notes.append(
+            f"{mode}模式的建议难度上限是 {cap}，但《{ch['title']}》在题库里的题都高于该上限；"
+            "为保证语法覆盖，已保留这些题目。"
+        )
+    elif len(candidates) < len(all_candidates):
+        build_notes.append(
+            f"已按{mode}模式难度上限 {cap} 过滤掉 {len(all_candidates) - len(candidates)} 道更难的本章题。"
+        )
 
     chosen, uncovered = greedy_cover(candidates, ch["syntax"])
     basics = []
@@ -791,6 +929,7 @@ def build_chapter_problems(ch, mode, count, data_dir, refresh, source, order):
             p for p in bank["problems"]
             if p["id"] not in used
             and prev_start <= chapter_index.get(p.get("chapter"), 99) <= prev_end
+            and (not cap or not p.get("difficulty") or p["difficulty"] <= cap)
         ]
         earlier.sort(key=lambda p: p["difficulty"])
         for p in earlier:
@@ -816,16 +955,23 @@ def build_chapter_problems(ch, mode, count, data_dir, refresh, source, order):
             if syn in ch["syntax"] and syn not in coverage:
                 coverage[syn] = p["id"]
     missing = [s for s in ch["syntax"] if s not in coverage]
-    return basics, coverage, missing
+    return basics, coverage, missing, build_notes
 
 
-def finalize_set(mode, topic, problems, notes, data_dir, extra=None):
+def finalize_set(mode, topic, problems, notes, data_dir, extra=None, progress=None):
     if not problems:
         raise TutorError("没有组出任何题目。请检查网络，或使用 --source local。")
-    set_id = stamp()
+    base_id = stamp()
+    set_id = base_id
+    suffix = 1
+    while (os.path.exists(os.path.join(data_dir, "runs", set_id + ".json"))
+           or os.path.exists(os.path.join(data_dir, "runs", set_id))):
+        suffix += 1
+        set_id = f"{base_id}-{suffix}"
     run_dir = os.path.join(data_dir, "runs", set_id)
     os.makedirs(run_dir, exist_ok=True)
     for idx, p in enumerate(problems, 1):
+        _strip_internal_fields(p)
         p["index"] = idx
         p["answer_path"] = os.path.join(run_dir, f"{idx:02d}-{p['id']}.c")
         p["attempts"] = []
@@ -843,12 +989,14 @@ def finalize_set(mode, topic, problems, notes, data_dir, extra=None):
     }
     if extra:
         set_obj.update(extra)
-    with open(os.path.join(data_dir, "runs", set_id + ".json"), "w", encoding="utf-8") as f:
-        json.dump(set_obj, f, ensure_ascii=False, indent=2)
+    save_set(set_obj, data_dir)
 
     session = load_session(data_dir)
     session["mode"] = mode
-    session["sets"].append(set_id)
+    session.setdefault("sets", []).append(set_id)
+    if progress is not None:
+        session["progress"] = list(progress)
+    session.setdefault("used", [])
     for p in problems:
         if p["id"] not in session["used"]:
             session["used"].append(p["id"])
@@ -856,31 +1004,45 @@ def finalize_set(mode, topic, problems, notes, data_dir, extra=None):
     return set_obj
 
 
-def make_chapter_set(mode, chapter_query, count, data_dir, refresh, source, order):
+def make_chapter_set(mode, chapter_query, count, data_dir, refresh, source, order, progress=None):
     ch = resolve_chapter(chapter_query)
-    problems, coverage, missing = build_chapter_problems(
+    problems, coverage, missing, build_notes = build_chapter_problems(
         ch, mode, count, data_dir, refresh, source, order
     )
-    notes = [f"按《{ch['title']}》组卷，语法覆盖见下。"]
+    notes = [f"按《{ch['title']}》组卷，语法覆盖见下。"] + list(build_notes)
     if missing:
         notes.append("以下语法点本地题库没有覆盖到，需要现场补一道：" + "、".join(missing))
     if not any(p.get("role") in ("算法", "挑战") for p in problems):
-        notes.append("本章没有额外的挑战题；需要时加 --source auto 从牛客补一道。")
+        if source == "local":
+            notes.append("本章没有额外的挑战题；需要时可加 --source auto 尝试从牛客补一道。")
+        else:
+            notes.append("本次没有找到额外的挑战题（本地题库与在线源均无合适结果）。")
     if len(problems) < 6:
-        notes.append(f"本次共 {len(problems)} 道（含复习题），没有硬凑到 6 道。")
+        notes.append(f"本次共 {len(problems)} 道；题量以语法覆盖为准，没有硬凑到 6 道。")
+    if progress:
+        notes.append("章节组卷按章节范围出题；--progress 只记录到会话，不参与本章筛选。")
     return finalize_set(
         mode, None, problems, notes, data_dir,
         extra={"chapter": ch, "coverage": coverage, "missing": missing},
+        progress=progress,
     )
 
 
 def make_set(mode, topic, count, data_dir, refresh=False, source="auto", progress=None,
-             chapter=None, order="easy"):
-    if chapter:
-        return make_chapter_set(mode, chapter, count, data_dir, refresh, source, order)
-    mode = mode or "中登"
+             chapter=None, order="easy", wrong=False):
+    if not mode:
+        raise TutorError(
+            "还没有选择模式。请先介绍小登/中登/老登的区别并让用户选择，"
+            "再用 --mode 小登|中登|老登 组卷（可先运行 modes 查看介绍）。"
+        )
     if mode not in MODE_TOPICS:
         raise TutorError(f"未知模式：{mode}（可选：小登 / 中登 / 老登）")
+    if wrong:
+        if chapter:
+            raise TutorError("--wrong 错题重练不能和 --chapter 同时使用。")
+        return make_wrong_set(mode, count, data_dir)
+    if chapter:
+        return make_chapter_set(mode, chapter, count, data_dir, refresh, source, order, progress)
     count = max(1, count)
     cap = MODE_RATING[mode]
     bank = load_local_bank()
@@ -893,6 +1055,10 @@ def make_set(mode, topic, count, data_dir, refresh=False, source="auto", progres
 
     basic_count = count - 1 if count >= 2 else count
     topics = list(MODE_TOPICS[mode])
+    if progress:
+        learned_order = [t for t in LEARNABLE_TOPICS if t in set(progress)]
+        if learned_order:
+            topics = learned_order
     if topic:
         topics = [topic] + [t for t in topics if t != topic]
 
@@ -905,24 +1071,27 @@ def make_set(mode, topic, count, data_dir, refresh=False, source="auto", progres
         if local_first:
             picked = pick_local(wanted, cap, exclude, bank, progress)
             if picked:
-                notes.append(f"第 {i + 1} 题使用本地题库（{wanted}），保证不超纲。")
+                notes.append(_local_pick_note(i + 1, picked, wanted))
         if picked is None and source != "local":
             picked = pick_problem(wanted, cap, exclude, data_dir, refresh, source, prefer)
             if picked is None and prefer:
                 picked = pick_problem(wanted, cap, exclude, data_dir, refresh, source)
-        if picked is None:
+        if picked is None and not local_first:
             picked = pick_local(wanted, cap, exclude, bank, progress)
             if picked:
-                notes.append(f"第 {i + 1} 题使用本地题库（{wanted}）。")
+                notes.append(_local_pick_note(i + 1, picked, wanted))
         if picked is None:
             for fallback in FALLBACK_TOPICS:
                 if source != "local":
                     picked = pick_problem(fallback, cap, exclude, data_dir, refresh, source, prefer)
+                    if picked:
+                        notes.append(f"第 {i + 1} 题改用「{fallback}」（牛客）。")
+                        break
                 if picked is None:
                     picked = pick_local(fallback, cap, exclude, bank, progress)
-                if picked:
-                    notes.append(f"第 {i + 1} 题改用「{fallback}」。")
-                    break
+                    if picked:
+                        notes.append(_local_pick_note(i + 1, picked, fallback))
+                        break
         if picked is None:
             notes.append(f"第 {i + 1} 题没有找到合适题目，已跳过。")
             continue
@@ -937,17 +1106,93 @@ def make_set(mode, topic, count, data_dir, refresh=False, source="auto", progres
         if picked is None:
             picked = pick_local(algo_topic, cap + 200, exclude, bank, progress)
             if picked:
-                notes.append("算法题使用本地题库。")
+                notes.append(_local_pick_note(None, picked, algo_topic, algo=True))
         if picked:
             exclude.add(picked["id"])
             problems.append(picked)
         else:
             notes.append("没有找到合适的算法题，已跳过。")
 
-    return finalize_set(mode, topic, problems, notes, data_dir)
+    return finalize_set(mode, topic, problems, notes, data_dir, progress=progress)
+
+
+def collect_wrong_problems(data_dir):
+    """汇总所有套题，按题目最新一次结果找出仍未通过的题（去重）。"""
+    latest = {}
+    for set_obj in iter_sets(data_dir):
+        for p in set_obj.get("problems", []):
+            attempts = p.get("attempts") or []
+            if attempts:
+                last = attempts[-1]
+                at = last.get("at") or set_obj.get("created_at", "")
+                result = last.get("result")
+            elif p.get("last_result"):
+                at = set_obj.get("created_at", "")
+                result = p.get("last_result")
+            else:
+                continue
+            key = p["id"]
+            if key not in latest or at >= latest[key]["at"]:
+                latest[key] = {"at": at, "result": result, "problem": p, "set_id": set_obj["id"]}
+    wrong = [v for v in latest.values() if v["result"] in ("fail", "compile_error")]
+    wrong.sort(key=lambda v: (v["problem"].get("difficulty") or 0, v["problem"]["id"]))
+    return wrong
+
+
+def make_wrong_set(mode, count, data_dir):
+    wrong = collect_wrong_problems(data_dir)
+    if not wrong:
+        raise TutorError("还没有错题记录（最近一次结果为未通过或编译错误的题）。先做几道题再来重练。")
+    total = len(wrong)
+    picked = wrong[: max(1, count)]
+    problems = []
+    for entry in picked:
+        item = copy.deepcopy(entry["problem"])
+        _strip_internal_fields(item)
+        item["role"] = "错题重练"
+        item["wrong_from_set"] = entry["set_id"]
+        item["wrong_last_result"] = entry["result"]
+        problems.append(item)
+    notes = [f"从历史记录中找出 {total} 道最近仍未通过的题，本次取 {len(problems)} 道重练（由易到难）。"]
+    if total > len(problems):
+        notes.append(f"还有 {total - len(problems)} 道错题未纳入本次；可用 --count {total} 全部重练。")
+    notes.append("重练不限制模式难度上限；模式只影响讲解深度与代码注释要求。")
+    return finalize_set(mode, "错题重练", problems, notes, data_dir, extra={"wrong_review": True})
+
+
+def collect_weak_points(data_dir):
+    """跨套题统计各知识点的尝试次数与失败率；只统计 pass/fail/compile_error。"""
+    stats = {}
+    for set_obj in iter_sets(data_dir):
+        pmap = {p["id"]: p for p in set_obj.get("problems", [])}
+        for attempt in set_obj.get("attempts", []):
+            result = attempt.get("result")
+            if result not in ("pass", "fail", "compile_error"):
+                continue
+            problem = pmap.get(attempt.get("problem_id"))
+            if not problem:
+                continue
+            topics = list(dict.fromkeys((problem.get("topics") or [])[:4]))
+            for topic in topics:
+                d = stats.setdefault(topic, {"attempts": 0, "failed": 0})
+                d["attempts"] += 1
+                if result != "pass":
+                    d["failed"] += 1
+    rows = []
+    for topic, d in stats.items():
+        rows.append({
+            "topic": topic,
+            "attempts": d["attempts"],
+            "failed": d["failed"],
+            "rate": d["failed"] / d["attempts"] if d["attempts"] else 0.0,
+        })
+    rows.sort(key=lambda r: (-r["rate"], -r["attempts"], r["topic"]))
+    return rows
 
 
 def load_set(set_id, data_dir):
+    if not isinstance(set_id, str) or not SET_ID_RE.match(set_id):
+        raise TutorError(f"套题 ID 格式不合法：{set_id!r}（应形如 20261219-114050 或 20261219-114050-2）。")
     path = os.path.join(data_dir, "runs", set_id + ".json")
     if not os.path.exists(path):
         raise TutorError(f"找不到练习 {set_id}。先用 practice 生成一套题。")
@@ -956,9 +1201,34 @@ def load_set(set_id, data_dir):
 
 
 def save_set(set_obj, data_dir):
+    if not isinstance(set_obj.get("id"), str) or not SET_ID_RE.match(set_obj["id"]):
+        raise TutorError(f"套题 ID 格式不合法：{set_obj.get('id')!r}")
     path = os.path.join(data_dir, "runs", set_obj["id"] + ".json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(set_obj, f, ensure_ascii=False, indent=2)
+
+
+def iter_sets(data_dir):
+    """按生成顺序遍历 runs/ 下所有合法的套题 JSON。"""
+    runs_dir = os.path.join(data_dir, "runs")
+    if not os.path.isdir(runs_dir):
+        return
+    set_ids = []
+    for name in os.listdir(runs_dir):
+        if name.endswith(".json") and SET_ID_RE.match(name[:-5]):
+            set_ids.append(name[:-5])
+    # 同秒冲突生成的 -2/-10 后缀必须按数值排序，否则 "-10" 会排在 "-2" 前面。
+    set_ids.sort(key=lambda sid: ("-".join(sid.split("-")[:2]),
+                                  int(sid.split("-")[2]) if len(sid.split("-")) > 2 else 1))
+    for set_id in set_ids:
+        name = set_id + ".json"
+        try:
+            with open(os.path.join(runs_dir, name), encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(data, dict) and data.get("id") == set_id and isinstance(data.get("problems"), list):
+            yield data
 
 
 # ---------------------------------------------------------------------------
@@ -973,12 +1243,15 @@ def find_compiler():
     raise TutorError("没有找到 C 编译器。请安装 gcc（Windows 可用 MSYS2/MinGW），或改用静态分析。")
 
 
-def compile_c(code_path, work_dir):
+def compile_c(code_path, work_dir, sanitize=False):
     if not os.path.exists(code_path):
         raise TutorError(f"代码文件不存在：{code_path}")
     compiler = find_compiler()
     exe = os.path.join(work_dir, "a.exe" if os.name == "nt" else "a.out")
-    cmd = [compiler, "-std=c11", "-O2", "-Wall", "-Wextra", code_path, "-o", exe]
+    cmd = [compiler, "-std=c11", "-O2", "-Wall", "-Wextra"]
+    if sanitize:
+        cmd += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-g"]
+    cmd += [code_path, "-o", exe]
     if os.name != "nt":
         cmd.append("-lm")
     try:
@@ -989,7 +1262,10 @@ def compile_c(code_path, work_dir):
     except subprocess.TimeoutExpired:
         raise TutorError("编译超时（60 秒）。")
     if proc.returncode != 0:
-        raise TutorError("编译失败：\n" + (proc.stderr or proc.stdout).strip())
+        message = "编译失败：\n" + (proc.stderr or proc.stdout).strip()
+        if sanitize:
+            message += "\n提示：--sanitize 需要编译器带 ASan/UBSan 运行库；若当前编译器不支持，请去掉该参数重试。"
+        raise TutorError(message)
     return exe, proc
 
 
@@ -1059,46 +1335,82 @@ def run_program(exe, stdin_text, timeout=5):
         }
 
 
-def judge(set_obj, problem, code_path, data_dir, timeout=5):
+def _clip(text, limit=600):
+    text = "" if text is None else str(text)
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "…（已截断）"
+
+
+def _cleanup_work_dir(path, attempts=20, delay=0.1):
+    """Windows 上进程刚退出时可执行文件可能仍被短暂占用，重试删除直到释放。"""
+    for _ in range(attempts):
+        shutil.rmtree(path, ignore_errors=True)
+        if not os.path.exists(path):
+            return True
+        time.sleep(delay)
+    return not os.path.exists(path)
+
+
+def judge(set_obj, problem, code_path, data_dir, timeout=5, sanitize=False):
+    if timeout is None or timeout <= 0:
+        raise TutorError("--timeout 必须是正数（秒）。")
     work_dir = tempfile.mkdtemp(prefix="c-tutor-", dir=os.path.join(data_dir, "tmp"))
     try:
-        exe, _ = compile_c(code_path, work_dir)
-    except TutorError as exc:
-        record_attempt(set_obj, problem, "compile_error", None, str(exc), data_dir)
-        raise
+        try:
+            exe, proc = compile_c(code_path, work_dir, sanitize=sanitize)
+        except TutorError as exc:
+            record_attempt(set_obj, problem, "compile_error", None, str(exc), data_dir)
+            raise
+        warnings = (proc.stderr or "").strip()
 
-    results = []
-    for idx, sample in enumerate(problem["samples"], 1):
-        stdin_text = sample["input"]
-        if stdin_text and not stdin_text.endswith("\n"):
-            stdin_text += "\n"
-        run = run_program(exe, stdin_text, timeout=timeout)
-        if run["status"] == "ok":
-            passed = outputs_match(sample["output"], run["stdout"])
-        else:
-            passed = False
-        results.append({
-            "index": idx,
-            "input": sample["input"],
-            "expected": sample["output"],
-            "actual": run["stdout"],
-            "stderr": run["stderr"],
-            "status": run["status"],
-            "passed": passed,
-            "seconds": run["seconds"],
-        })
+        results = []
+        for idx, sample in enumerate(problem["samples"], 1):
+            stdin_text = sample["input"]
+            if stdin_text and not stdin_text.endswith("\n"):
+                stdin_text += "\n"
+            run = run_program(exe, stdin_text, timeout=timeout)
+            if run["status"] == "ok":
+                passed = outputs_match(sample["output"], run["stdout"])
+            else:
+                passed = False
+            results.append({
+                "index": idx,
+                "input": sample["input"],
+                "expected": sample["output"],
+                "actual": run["stdout"],
+                "stderr": run["stderr"],
+                "status": run["status"],
+                "passed": passed,
+                "seconds": run["seconds"],
+                "returncode": run["returncode"],
+            })
 
-    passed_all = all(r["passed"] for r in results)
-    record_attempt(
-        set_obj, problem,
-        "pass" if passed_all else "fail",
-        [r["index"] for r in results if not r["passed"]],
-        "", data_dir,
-    )
-    return results, passed_all
+        passed_all = all(r["passed"] for r in results)
+        failures = [
+            {
+                "index": r["index"],
+                "input": _clip(r["input"], 300),
+                "expected": _clip(r["expected"], 400),
+                "actual": _clip(r["actual"], 400),
+                "stderr": _clip(r["stderr"], 300),
+                "status": r["status"],
+                "returncode": r["returncode"],
+            }
+            for r in results if not r["passed"]
+        ][:3]
+        record_attempt(
+            set_obj, problem,
+            "pass" if passed_all else "fail",
+            [r["index"] for r in results if not r["passed"]],
+            "", data_dir, failures=failures,
+        )
+        return results, passed_all, warnings
+    finally:
+        _cleanup_work_dir(work_dir)
 
 
-def record_attempt(set_obj, problem, result, failed_samples, note, data_dir):
+def record_attempt(set_obj, problem, result, failed_samples, note, data_dir, failures=None):
     entry = {
         "problem_id": problem["id"],
         "title": problem["title"],
@@ -1106,6 +1418,7 @@ def record_attempt(set_obj, problem, result, failed_samples, note, data_dir):
         "result": result,
         "failed_samples": failed_samples or [],
         "note": (note or "")[:800],
+        "failures": failures or [],
     }
     set_obj.setdefault("attempts", []).append(entry)
     for p in set_obj["problems"]:
@@ -1156,8 +1469,10 @@ def print_problem(problem, show_answer=True):
         for i, sample in enumerate(problem["samples"], 1):
             print(f"样例 {i} 输入：\n```\n{sample['input']}\n```")
             print(f"样例 {i} 输出：\n```\n{sample['output']}\n```")
-    if problem.get("hint"):
-        print(f"\n**提示**：{problem['hint']}")
+    hints = problem_hints(problem)
+    if hints:
+        label = "提示（第 1 级）" if len(hints) > 1 else "提示"
+        print(f"\n**{label}**：{hints[0]}")
     if show_answer and problem.get("answer_path"):
         print(f"\n**作答文件**：`{problem['answer_path']}`")
 
@@ -1171,6 +1486,8 @@ def render_result(results, passed_all):
             lines.append(f"[FAIL] 样例 {r['index']}：运行超时")
         else:
             lines.append(f"[FAIL] 样例 {r['index']}（{r['seconds']}s）")
+            if r.get("returncode") not in (0, None):
+                lines.append(f"  退出码：{r['returncode']}")
             lines.append(f"  输入:\n{indent(r['input'], '    ')}")
             lines.append(f"  期望:\n{indent(r['expected'], '    ')}")
             lines.append(f"  实际:\n{indent(r['actual'] or '(无输出)', '    ')}")
@@ -1251,7 +1568,7 @@ def cmd_practice(args, data_dir):
     set_obj = make_set(
         args.mode, args.topic, args.count, data_dir,
         refresh=args.refresh, source=args.source, progress=progress,
-        chapter=args.chapter, order=args.order,
+        chapter=args.chapter, order=args.order, wrong=args.wrong,
     )
     if args.json:
         print(json.dumps(set_obj, ensure_ascii=False, indent=2))
@@ -1279,51 +1596,144 @@ def cmd_practice(args, data_dir):
     print("\n下一步：")
     print("1. 把每题解答写到对应「作答文件」；")
     print(f"2. 运行：python scripts/c_tutor.py judge --set {set_obj['id']} --problem <题号> --code <作答文件>")
+    print(f"   或全部写完后一次运行：python scripts/c_tutor.py judge --set {set_obj['id']} --all")
     print(f"3. 全部完成后运行：python scripts/c_tutor.py summary --set {set_obj['id']}")
     return 0
 
 
+def _one_line(text, limit=90):
+    line = " ↵ ".join((text or "").splitlines()) or "(空)"
+    return line if len(line) <= limit else line[:limit] + "…"
+
+
+def _judge_all(args, set_obj, data_dir):
+    """批量判题：遍历套题里已有非空作答文件的题目，未作答的跳过。"""
+    batch = []
+    for p in set_obj["problems"]:
+        path = p.get("answer_path") or ""
+        base = {"index": p["index"], "problem": p["id"], "title": p["title"]}
+        if not path or not os.path.exists(path) or os.path.getsize(path) == 0:
+            batch.append(dict(base, status="not_attempted", passed=False, results=[], warnings=""))
+            continue
+        try:
+            results, passed_all, warnings = judge(
+                set_obj, p, path, data_dir, timeout=args.timeout, sanitize=args.sanitize,
+            )
+            batch.append(dict(
+                base,
+                status="passed" if passed_all else "failed",
+                passed=passed_all,
+                results=results,
+                warnings=warnings,
+            ))
+        except TutorError as exc:
+            batch.append(dict(base, status="compile_error", passed=False, results=[],
+                              warnings="", error=str(exc)))
+
+    attempted = [x for x in batch if x["status"] != "not_attempted"]
+    all_passed = bool(attempted) and all(x["passed"] for x in attempted)
+    if args.json:
+        print(json.dumps({
+            "ok": all_passed,
+            "passed": all_passed,
+            "attempted": len(attempted),
+            "total": len(batch),
+            "results": batch,
+        }, ensure_ascii=False, indent=2))
+        return 0 if all_passed else 1
+
+    print(f"批量判题：{set_obj['id']}（已作答 {len(attempted)}/{len(batch)} 题）\n")
+    for item in batch:
+        label = f"{item['index']}. {item['title']}（{item['problem']}）"
+        if item["status"] == "not_attempted":
+            print(f"[未作答] {label}")
+        elif item["status"] == "passed":
+            print(f"[PASS] {label}")
+        elif item["status"] == "compile_error":
+            print(f"[编译错误] {label}")
+            print(indent(_clip(item.get("error") or "", 500), "    "))
+        else:
+            failed = [r for r in item["results"] if not r["passed"]]
+            nums = ", ".join(str(r["index"]) for r in failed)
+            print(f"[FAIL] {label}：样例 {nums} 未通过")
+            if failed:
+                r = failed[0]
+                print(f"    首个失败样例 {r['index']}：期望 {_one_line(r['expected'])} ｜ 实际 {_one_line(r['actual'])}")
+        if item.get("warnings"):
+            print(f"    [编译警告] {_clip(item['warnings'], 300)}")
+    print("")
+    if not attempted:
+        print("结果：还没有任何非空的作答文件。请先把代码写到各题的作答文件。")
+    elif all_passed:
+        print(f"结果：已作答的 {len(attempted)} 题全部通过（共 {len(batch)} 题）。")
+    else:
+        passed_n = sum(1 for x in attempted if x["passed"])
+        print(f"结果：通过 {passed_n}/{len(attempted)} 题（已作答）；共 {len(batch)} 题，未作答 {len(batch) - len(attempted)} 题。")
+    return 0 if all_passed else 1
+
+
 def cmd_judge(args, data_dir):
     set_obj = load_set(args.set, data_dir)
+    if args.all:
+        return _judge_all(args, set_obj, data_dir)
+    if not args.problem or not args.code:
+        raise TutorError("judge 需要 --problem 与 --code；或用 --all 批量判题（需先写各题的作答文件）。")
     problem = next((p for p in set_obj["problems"] if p["id"] == args.problem), None)
     if problem is None:
         ids = ", ".join(p["id"] for p in set_obj["problems"])
         raise TutorError(f"练习 {args.set} 里没有题目 {args.problem}。可选：{ids}")
-
     try:
-        results, passed_all = judge(set_obj, problem, args.code, data_dir, timeout=args.timeout)
-    except TutorError:
+        results, passed_all, warnings = judge(
+            set_obj, problem, args.code, data_dir, timeout=args.timeout, sanitize=args.sanitize,
+        )
+    except TutorError as exc:
+        if args.json:
+            print(json.dumps({"ok": False, "passed": False, "error": str(exc), "results": []},
+                             ensure_ascii=False, indent=2))
+            return 2
         raise
 
     if args.json:
-        print(json.dumps({"ok": True, "passed": passed_all, "results": results}, ensure_ascii=False, indent=2))
+        print(json.dumps({"ok": True, "passed": passed_all, "warnings": warnings, "results": results},
+                         ensure_ascii=False, indent=2))
     else:
         print(f"判题：{problem['title']}（{problem['id']}）\n")
+        if warnings:
+            print("[编译警告]\n" + warnings + "\n")
         print(render_result(results, passed_all))
     return 0 if passed_all else 1
 
 
 def cmd_run(args, data_dir):
+    if args.timeout is None or args.timeout <= 0:
+        raise TutorError("--timeout 必须是正数（秒）。")
     work_dir = tempfile.mkdtemp(prefix="c-tutor-", dir=os.path.join(data_dir, "tmp"))
-    exe, _ = compile_c(args.code, work_dir)
-    stdin_text = ""
-    if args.input:
-        if os.path.exists(args.input):
-            with open(args.input, encoding="utf-8") as f:
-                stdin_text = f.read()
-        else:
-            stdin_text = args.input
-    run = run_program(exe, stdin_text, timeout=args.timeout)
-    print(f"运行状态：{run['status']}（{run['seconds']}s）")
-    if run["stdout"]:
-        print("标准输出：")
-        print(run["stdout"])
-    if run["stderr"]:
-        print("标准错误：")
-        print(run["stderr"])
-    if run["returncode"] not in (0, None):
-        print(f"退出码：{run['returncode']}")
-    return 0
+    try:
+        exe, proc = compile_c(args.code, work_dir, sanitize=args.sanitize)
+        warnings = (proc.stderr or "").strip()
+        stdin_text = ""
+        if args.input:
+            if os.path.exists(args.input):
+                with open(args.input, encoding="utf-8") as f:
+                    stdin_text = f.read()
+            else:
+                stdin_text = args.input
+        run = run_program(exe, stdin_text, timeout=args.timeout)
+        print(f"运行状态：{run['status']}（{run['seconds']}s）")
+        if warnings:
+            print("编译警告：")
+            print(warnings)
+        if run["stdout"]:
+            print("标准输出：")
+            print(run["stdout"])
+        if run["stderr"]:
+            print("标准错误：")
+            print(run["stderr"])
+        if run["returncode"] not in (0, None):
+            print(f"退出码：{run['returncode']}")
+        return 0 if run["status"] == "ok" and run["returncode"] == 0 else 1
+    finally:
+        _cleanup_work_dir(work_dir)
 
 
 def cmd_record(args, data_dir):
@@ -1337,16 +1747,73 @@ def cmd_record(args, data_dir):
         "at": now(),
         "result": args.result or problem.get("last_result") or "note",
         "failed_samples": [],
-        "note": args.note or "",
+        "note": (args.note or "")[:800],
+        "failures": [],
     }
     set_obj["attempts"].append(entry)
     problem["attempts"].append(entry)
     if args.result:
         problem["last_result"] = args.result
     if args.note:
-        problem["note"] = args.note
+        problem["note"] = args.note[:800]
     save_set(set_obj, data_dir)
     print(f"已记录：{problem['title']}（{entry['result']}）{entry['note']}")
+    return 0
+
+
+def problem_hints(problem):
+    """返回题目的分级提示列表；优先读 hints 数组，兼容旧的单条 hint。"""
+    raw = problem.get("hints")
+    if isinstance(raw, list):
+        hints = [str(x).strip() for x in raw if str(x).strip()]
+        if hints:
+            return hints
+    hint = (problem.get("hint") or "").strip()
+    return [hint] if hint else []
+
+
+def cmd_hint(args, data_dir):
+    if args.set:
+        set_obj = load_set(args.set, data_dir)
+        problem = next((p for p in set_obj["problems"] if p["id"] == args.problem), None)
+        if problem is None:
+            ids = ", ".join(p["id"] for p in set_obj["problems"])
+            raise TutorError(f"练习 {args.set} 里没有题目 {args.problem}。可选：{ids}")
+    elif args.problem.startswith("local-"):
+        problem = next((p for p in load_local_bank()["problems"] if p["id"] == args.problem), None)
+        if problem is None:
+            raise TutorError(f"本地题库没有 {args.problem}")
+        problem = _local_copy(problem)
+    else:
+        problem = fetch_problem(args.problem, data_dir)
+
+    hints = problem_hints(problem)
+    if not hints:
+        raise TutorError(f"《{problem['title']}》还没有提示。可按六段式先讲相关概念，或让我现场补一条提示。")
+    total = len(hints)
+    requested = 1 if args.level is None else args.level
+    if requested < 1:
+        raise TutorError("--level 从 1 开始。")
+    note = ""
+    level = requested
+    if level > total:
+        note = f"本题目前只有 {total} 级提示，暂无第 {level} 级；已给出最高级（第 {total} 级）。更多级别待题库补充。"
+        level = total
+    if args.json:
+        print(json.dumps({
+            "problem_id": problem["id"],
+            "title": problem["title"],
+            "level_requested": requested,
+            "level_returned": level,
+            "total_levels": total,
+            "hint": hints[level - 1],
+            "note": note,
+        }, ensure_ascii=False, indent=2))
+        return 0
+    print(f"《{problem['title']}》（{problem['id']}）第 {level}/{total} 级提示：\n")
+    print(hints[level - 1])
+    if note:
+        print("\n说明：" + note)
     return 0
 
 
@@ -1385,7 +1852,16 @@ def cmd_glossary(args, data_dir):
     return 0
 
 
-def build_summary(set_obj):
+def _md_cell(text):
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def _md_inline(text, limit=70):
+    value = _one_line(text, limit).replace("`", "'")
+    return "`" + value + "`"
+
+
+def build_summary(set_obj, weak_stats=None):
     problems = set_obj["problems"]
     attempts = set_obj.get("attempts", [])
     last = {}
@@ -1403,6 +1879,8 @@ def build_summary(set_obj):
     ]
     if set_obj.get("chapter"):
         lines.append(f"- 章节：{set_obj['chapter']['title']}")
+    if set_obj.get("wrong_review"):
+        lines.append("- 类型：错题重练")
     lines += [
         "",
         "## 二、题目明细",
@@ -1414,7 +1892,7 @@ def build_summary(set_obj):
         raw_result = (last.get(p["id"]) or {}).get("result")
         result = RESULT_LABELS.get(raw_result, raw_result) if raw_result else "未提交"
         topics = "、".join(p.get("topics", [])[:4]) or "-"
-        lines.append(f"| {p['index']} | {p['title']} | {topics} | {result} |")
+        lines.append(f"| {p['index']} | {_md_cell(p['title'])} | {_md_cell(topics)} | {result} |")
 
     section = 2
     if set_obj.get("chapter"):
@@ -1423,7 +1901,7 @@ def build_summary(set_obj):
         lines += ["", f"## {CN_NUM[section]}、语法覆盖", "", "| 语法点 | 题目 | 状态 |", "|---|---|---|"]
         for syn in chapter["syntax"]:
             pid = coverage.get(syn)
-            lines.append(f"| {syn} | {pid or '-'} | {'已覆盖' if pid else '缺题'} |")
+            lines.append(f"| {_md_cell(syn)} | {pid or '-'} | {'已覆盖' if pid else '缺题'} |")
         section += 1
 
     lines += ["", f"## {CN_NUM[section]}、错误与薄弱点", ""]
@@ -1433,17 +1911,44 @@ def build_summary(set_obj):
         entry = last.get(p["id"])
         if not entry:
             continue
-        if entry["result"] in ("fail", "compile_error"):
+        if entry["result"] == "compile_error":
+            detail = entry.get("note") or ""
+            tail = f"最近一次报错：{_md_inline(detail, 160)}" if detail else "需要检查语法与类型。"
+            failure_lines.append(f"- **{p['title']}**：编译错误，{tail}")
+        elif entry["result"] == "fail":
             failed = entry.get("failed_samples") or []
-            if entry["result"] == "compile_error":
-                failure_lines.append(f"- **{p['title']}**：编译错误，需要检查语法与类型。")
-            else:
-                failure_lines.append(
-                    f"- **{p['title']}**：样例 {', '.join(map(str, failed)) or '未知'} 未通过。"
+            line = f"- **{p['title']}**：样例 {', '.join(map(str, failed)) or '未知'} 未通过。"
+            fails = entry.get("failures") or []
+            if fails:
+                f = fails[0]
+                line += (
+                    f" 最近一次首个失败样例 {f.get('index')}："
+                    f"输入 {_md_inline(f.get('input', ''), 70)}，"
+                    f"期望 {_md_inline(f.get('expected', ''), 60)}，"
+                    f"实际 {_md_inline(f.get('actual') or '(无输出)', 60)}。"
                 )
+            failure_lines.append(line)
         if entry.get("note"):
             failure_lines.append(f"- **{p['title']}** 备注：{entry['note'][:300]}")
     lines += failure_lines or ["- 暂时没有记录到错误。"]
+
+    if weak_stats is not None:
+        lines += [
+            "",
+            f"## {CN_NUM[section]}、跨套题薄弱点（全部练习累计）",
+            "",
+            "| 知识点 | 累计尝试 | 失败 | 失败率 |",
+            "|---|---:|---:|---:|",
+        ]
+        if weak_stats:
+            for row in weak_stats:
+                lines.append(
+                    f"| {_md_cell(row['topic'])} | {row['attempts']} | {row['failed']} | {row['rate'] * 100:.0f}% |"
+                )
+        else:
+            lines.append("| - | 0 | 0 | - |")
+        section += 1
+
     lines += ["", f"## {CN_NUM[section]}、知识点清单", ""]
     section += 1
     topics = []
@@ -1459,15 +1964,83 @@ def build_summary(set_obj):
         "",
         "- 把本表中「失败 / 未提交」的题重做一遍，先自己写，再看解析。",
         "- 针对上述薄弱点，各找 1–2 道同类型题练手。",
-        "- 下次练习时告诉我想重点练哪些知识点。",
+        "- 可用 `practice --mode <模式> --wrong` 把历史错题重新组卷。",
         "",
     ]
     return "\n".join(lines)
 
 
+def _markdown_to_docx(markdown, docx_path):
+    """把学习总结 Markdown 转成带标题层级、粗体/行内代码和表格的 DOCX。"""
+    from docx import Document
+    from docx.shared import Pt
+    from docx.oxml.ns import qn
+
+    doc = Document()
+    style = doc.styles["Normal"]
+    style.font.name = "Microsoft YaHei"
+    style.font.size = Pt(10.5)
+    rpr = style.element.get_or_add_rPr()
+    rpr.get_or_add_rFonts().set(qn("w:eastAsia"), "Microsoft YaHei")
+
+    def add_runs(paragraph, text, base_bold=False):
+        parts = re.split(r"(\*\*.+?\*\*|`[^`]+`)", text)
+        for part in parts:
+            if not part:
+                continue
+            if part.startswith("**") and part.endswith("**") and len(part) > 4:
+                run = paragraph.add_run(part[2:-2])
+                run.bold = True
+            elif part.startswith("`") and part.endswith("`") and len(part) > 2:
+                run = paragraph.add_run(part[1:-1])
+                run.font.name = "Consolas"
+                run.font.size = Pt(9.5)
+                run._element.get_or_add_rPr().get_or_add_rFonts().set(qn("w:eastAsia"), "Consolas")
+            else:
+                run = paragraph.add_run(part)
+                run.bold = base_bold
+
+    lines = markdown.split("\n")
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.startswith("|"):
+            block = []
+            while i < len(lines) and lines[i].startswith("|"):
+                raw = lines[i].strip()
+                cells = [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", raw.strip("|"))]
+                if not all(c and set(c) <= set("-: ") for c in cells):
+                    block.append(cells)
+                i += 1
+            if block:
+                cols = max(len(r) for r in block)
+                table = doc.add_table(rows=len(block), cols=cols)
+                table.style = "Table Grid"
+                for r, row in enumerate(block):
+                    for c in range(cols):
+                        cell = table.cell(r, c)
+                        add_runs(cell.paragraphs[0], row[c] if c < len(row) else "", base_bold=(r == 0))
+            continue
+        if line.startswith("# "):
+            doc.add_heading(line[2:], level=1)
+        elif line.startswith("## "):
+            doc.add_heading(line[3:], level=2)
+        elif line.startswith("### "):
+            doc.add_heading(line[4:], level=3)
+        elif line.startswith("- "):
+            p = doc.add_paragraph(style="List Bullet")
+            add_runs(p, line[2:])
+        elif line.strip():
+            p = doc.add_paragraph()
+            add_runs(p, line)
+        i += 1
+    doc.save(docx_path)
+
+
 def cmd_summary(args, data_dir):
     set_obj = load_set(args.set, data_dir)
-    markdown = build_summary(set_obj)
+    weak_stats = collect_weak_points(data_dir)
+    markdown = build_summary(set_obj, weak_stats=weak_stats)
     os.makedirs(os.path.join(data_dir, "summaries"), exist_ok=True)
     base = os.path.join(data_dir, "summaries", f"C学习总结-{set_obj['id']}")
     md_path = base + ".md"
@@ -1476,44 +2049,12 @@ def cmd_summary(args, data_dir):
 
     if args.format == "docx":
         try:
-            from docx import Document
-            from docx.shared import Pt
+            _markdown_to_docx(markdown, base + ".docx")
         except ImportError:
-            print("[错误] 当前 Python 没有 python-docx，已生成 Markdown 版本：", md_path)
-            print("可运行 pip install python-docx 后重试，或用办公文档工具转换。")
-            return 2
-        doc = Document()
-        style = doc.styles["Normal"]
-        style.font.name = "Microsoft YaHei"
-        style.font.size = Pt(10.5)
-        lines = markdown.split("\n")
-        i = 0
-        while i < len(lines):
-            line = lines[i]
-            if line.startswith("|"):
-                block = []
-                while i < len(lines) and lines[i].startswith("|"):
-                    cells = [c.strip() for c in lines[i].strip("|").split("|")]
-                    if not all(set(c) <= set("-: ") for c in cells):
-                        block.append(cells)
-                    i += 1
-                if block:
-                    table = doc.add_table(rows=len(block), cols=len(block[0]))
-                    table.style = "Table Grid"
-                    for r, row in enumerate(block):
-                        for c, value in enumerate(row):
-                            table.cell(r, c).text = value
-                continue
-            if line.startswith("# "):
-                doc.add_heading(line[2:], level=1)
-            elif line.startswith("## "):
-                doc.add_heading(line[3:], level=2)
-            elif line.strip():
-                doc.add_paragraph(line)
-            i += 1
-        docx_path = base + ".docx"
-        doc.save(docx_path)
-        print(f"已生成：{docx_path}")
+            print("[提示] 当前 Python 没有 python-docx，已生成 Markdown 版本：", md_path)
+            print("安装 python-docx 后可重试 --format docx。")
+            return 0
+        print(f"已生成：{base + '.docx'}")
         return 0
 
     print(f"已生成：{md_path}\n")
@@ -1532,7 +2073,9 @@ def cmd_modes(args, data_dir):
 def cmd_state(args, data_dir):
     session = load_session(data_dir)
     print("当前会话：")
-    print(f"- 模式：{session.get('mode')}")
+    print(f"- 模式：{session.get('mode') or '未选择'}")
+    progress = session.get("progress") or []
+    print(f"- 已学知识点：{'、'.join(progress) if progress else '未记录'}")
     print(f"- 已用题目：{len(session.get('used', []))} 道")
     print(f"- 练习记录：{', '.join(session.get('sets', [])) or '无'}")
     sets = []
@@ -1540,7 +2083,8 @@ def cmd_state(args, data_dir):
         try:
             s = load_set(set_id, data_dir)
             done = sum(1 for p in s["problems"] if p.get("last_result") == "pass")
-            sets.append(f"  {set_id}: {done}/{len(s['problems'])} 通过")
+            total = len(s["problems"]) or 1
+            sets.append(f"  {set_id}: {done}/{len(s['problems'])} 通过（{done / total * 100:.0f}%）")
         except TutorError:
             continue
     if sets:
@@ -1549,8 +2093,84 @@ def cmd_state(args, data_dir):
     return 0
 
 
+def validate_data(bank, chapters, terms):
+    """静态校验题库、章节、术语表的结构与交叉引用，返回错误列表。"""
+    errors = []
+    if not isinstance(bank, dict) or not isinstance(bank.get("problems"), list) or not bank["problems"]:
+        return ["本地题库 problems 为空或格式错误"]
+    chapter_map = {}
+    for c in chapters if isinstance(chapters, list) else []:
+        if not isinstance(c, dict) or not c.get("id") or not c.get("title") or not c.get("syntax"):
+            errors.append(f"章节数据不完整：{str(c)[:60]}")
+            continue
+        if c["id"] in chapter_map:
+            errors.append(f"章节 id 重复：{c['id']}")
+        chapter_map[c["id"]] = c
+    if not chapter_map:
+        errors.append("章节数据为空")
+
+    required = ("id", "title", "chapter", "chapters", "syntax", "topics",
+                "difficulty", "level", "statement", "input", "output", "samples", "hint")
+    seen = set()
+    for idx, p in enumerate(bank["problems"], 1):
+        if not isinstance(p, dict):
+            errors.append(f"题库第 {idx} 项不是对象")
+            continue
+        label = p.get("id") or f"第{idx}题"
+        missing = [k for k in required if k not in p or p[k] in (None, "", [])]
+        if missing:
+            errors.append(f"{label} 缺字段：{'、'.join(missing)}")
+        if p.get("id") in seen:
+            errors.append(f"题目 id 重复：{p.get('id')}")
+        seen.add(p.get("id"))
+        if not isinstance(p.get("difficulty"), int) or p.get("difficulty", 0) <= 0:
+            errors.append(f"{label} difficulty 不是正整数")
+        if p.get("chapter") not in chapter_map:
+            errors.append(f"{label} chapter 无效：{p.get('chapter')}")
+        allowed = set()
+        for cid in p.get("chapters") or []:
+            if cid not in chapter_map:
+                errors.append(f"{label} chapters 含未知章节：{cid}")
+            else:
+                allowed.update(chapter_map[cid].get("syntax", []))
+        for syn in p.get("syntax") or []:
+            if syn not in allowed:
+                errors.append(f"{label} 语法标签「{syn}」不在其章节清单中")
+        samples = p.get("samples") or []
+        if not isinstance(samples, list) or not samples:
+            errors.append(f"{label} 没有样例")
+        else:
+            for i, s in enumerate(samples, 1):
+                if not isinstance(s, dict) or "input" not in s or "output" not in s:
+                    errors.append(f"{label} 样例 {i} 缺 input/output")
+                elif not str(s.get("output", "")).strip():
+                    errors.append(f"{label} 样例 {i} 输出为空")
+        if not isinstance(p.get("topics"), list) or not p.get("topics"):
+            errors.append(f"{label} 缺 topics 列表")
+        if not problem_hints(p):
+            errors.append(f"{label} 缺提示")
+
+    term_required = ("term", "definition", "why", "syntax", "example", "pitfalls", "related")
+    seen_terms = set()
+    for idx, t in enumerate(terms if isinstance(terms, list) else [], 1):
+        if not isinstance(t, dict):
+            errors.append(f"术语表第 {idx} 项不是对象")
+            continue
+        label = t.get("term") or f"术语第{idx}条"
+        missing = [k for k in term_required if not t.get(k)]
+        if missing:
+            errors.append(f"术语「{label}」缺字段：{'、'.join(missing)}")
+        if label in seen_terms:
+            errors.append(f"术语重复：{label}")
+        seen_terms.add(label)
+        if t.get("chapter") and t["chapter"] not in chapter_map:
+            errors.append(f"术语「{label}」章节无效：{t['chapter']}")
+    return errors
+
+
 def cmd_selftest(args, data_dir):
     ok = True
+    bank = chapters = terms = None
     try:
         compiler = find_compiler()
         print(f"[OK] 编译器：{compiler}")
@@ -1578,6 +2198,16 @@ def cmd_selftest(args, data_dir):
     except TutorError as exc:
         print(f"[FAIL] {exc}")
         ok = False
+
+    if bank is not None and chapters is not None and terms is not None:
+        errors = validate_data(bank, chapters, terms)
+        if errors:
+            print(f"[FAIL] 数据校验发现 {len(errors)} 个问题：")
+            for err in errors[:12]:
+                print(f"       - {err}")
+            ok = False
+        else:
+            print("[OK] 数据校验：题目字段/章节引用/语法标签/样例/提示/术语表全部通过")
 
     try:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1639,7 +2269,9 @@ def build_parser():
     p.add_argument("--count", type=int, default=6)
     p.add_argument("--chapter", default=None, help="按章节组卷，如：第10章 / ch10 / 数组和指针")
     p.add_argument("--order", choices=["easy", "hard"], default="easy", help="easy=由易到难（默认），hard=由难到易")
-    p.add_argument("--progress", default=None, help="已学知识点，逗号分隔，如：变量,分支,循环,数组")
+    p.add_argument("--progress", default=None,
+                   help="已学知识点，逗号分隔且按字面意思生效，如：变量,分支；累计进度写 学到数组 / 学到第10章 / ch10")
+    p.add_argument("--wrong", action="store_true", help="从历史记录中取出最近仍未通过的错题重新组卷")
     p.add_argument("--source", choices=["auto", "nowcoder", "local"], default="auto")
     p.add_argument("--refresh", action="store_true")
     p.add_argument("--json", action="store_true")
@@ -1647,9 +2279,11 @@ def build_parser():
 
     p = sub.add_parser("judge", help="编译并逐样例判题")
     p.add_argument("--set", required=True)
-    p.add_argument("--problem", required=True)
-    p.add_argument("--code", required=True)
+    p.add_argument("--problem", default=None)
+    p.add_argument("--code", default=None)
+    p.add_argument("--all", action="store_true", help="批量判题：遍历套题里已写好的作答文件，未作答的跳过")
     p.add_argument("--timeout", type=int, default=5)
+    p.add_argument("--sanitize", action="store_true", help="编译时启用 AddressSanitizer/UBSan（需编译器支持）")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_judge)
 
@@ -1657,6 +2291,7 @@ def build_parser():
     p.add_argument("--code", required=True)
     p.add_argument("--input", default="")
     p.add_argument("--timeout", type=int, default=5)
+    p.add_argument("--sanitize", action="store_true", help="编译时启用 AddressSanitizer/UBSan（需编译器支持）")
     p.set_defaults(func=cmd_run)
 
     p = sub.add_parser("record", help="记录练习结果或备注")
@@ -1673,6 +2308,13 @@ def build_parser():
 
     p = sub.add_parser("modes", help="介绍三种讲题模式并请用户选择")
     p.set_defaults(func=cmd_modes)
+
+    p = sub.add_parser("hint", help="查看逐级提示（默认先给第 1 级）")
+    p.add_argument("--set", default=None)
+    p.add_argument("--problem", required=True)
+    p.add_argument("--level", type=int, default=None)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_hint)
 
     p = sub.add_parser("glossary", help="查术语解释（名称/函数/算法）")
     p.add_argument("term", nargs="?", default=None)
